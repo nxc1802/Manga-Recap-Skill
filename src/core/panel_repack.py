@@ -18,6 +18,20 @@ from src.core.contact_sheet import ContactSheetGenerator
 from src.core.schemas import PanelItem, PanelManifest, PanelStatus, utc_iso_now
 from src.core.storage import atomic_write_json, calculate_sha256, load_manifest
 from src.core.streaming_segmenter import StreamingSegmenter
+from src.core.visual_contract import Region
+
+SCROLL_VIEWPORT_H_OVER_W = 1.3
+VALID_CROP_EDGES = ("left", "top", "right", "bottom")
+MAX_EDGE_TRIM_PCT = 40
+MAX_AXIS_TRIM_PCT = 60
+MIN_CROP_SPAN = 0.40
+
+
+def compute_deterministic_motion(width: int, height: int, display_crop: Dict[str, float]) -> str:
+    """Derive deterministic scroll vs static motion hint from accepted crop geometry."""
+    crop_w = max(1.0, float(width) * float(display_crop["x_max"] - display_crop["x_min"]))
+    crop_h = max(1.0, float(height) * float(display_crop["y_max"] - display_crop["y_min"]))
+    return "scroll" if (crop_h / crop_w) > SCROLL_VIEWPORT_H_OVER_W else "static"
 
 
 class PanelPlanOp(str, Enum):
@@ -40,6 +54,10 @@ class PanelPlanItem(BaseModel):
     split_ratios: Optional[List[float]] = None
     cut_ratios: Optional[List[float]] = None
     tall_motion_hint: Optional[str] = Field(default=None, pattern=r"^(scroll|static)$")
+    crop_edges_pct: Optional[Dict[str, int]] = None
+    display_crop: Optional[Dict[str, float]] = None
+    crop_safe: bool = True
+    text_detection_uncertain: bool = False
     reason: Optional[str] = None
 
     @model_validator(mode="after")
@@ -58,6 +76,27 @@ class PanelPlanItem(BaseModel):
                 raise ValueError("cut_ratios/split_ratios values must be strictly between 0.0 and 1.0")
             if sorted(ratios) != list(ratios) or len(set(ratios)) != len(ratios):
                 raise ValueError("cut_ratios/split_ratios must be strictly increasing")
+        if self.crop_edges_pct is not None and self.display_crop is not None:
+            raise ValueError("Specify either crop_edges_pct or display_crop, not both")
+        if self.crop_edges_pct is not None:
+            unknown = set(self.crop_edges_pct.keys()) - set(VALID_CROP_EDGES)
+            if unknown:
+                raise ValueError(f"Unknown crop_edges_pct keys: {sorted(unknown)}")
+            for edge, val in self.crop_edges_pct.items():
+                if isinstance(val, bool) or not isinstance(val, int) or not (0 <= val <= MAX_EDGE_TRIM_PCT):
+                    raise ValueError(f"crop_edges_pct[{edge!r}] must be an int in 0..{MAX_EDGE_TRIM_PCT}")
+            left = self.crop_edges_pct.get("left", 0)
+            right = self.crop_edges_pct.get("right", 0)
+            top = self.crop_edges_pct.get("top", 0)
+            bottom = self.crop_edges_pct.get("bottom", 0)
+            if left + right > MAX_AXIS_TRIM_PCT:
+                raise ValueError(f"Horizontal crop_edges_pct sum (left+right={left + right}) exceeds {MAX_AXIS_TRIM_PCT}%")
+            if top + bottom > MAX_AXIS_TRIM_PCT:
+                raise ValueError(f"Vertical crop_edges_pct sum (top+bottom={top + bottom}) exceeds {MAX_AXIS_TRIM_PCT}%")
+        if self.display_crop is not None:
+            reg = Region.model_validate(self.display_crop)
+            if (reg.x_max - reg.x_min) < MIN_CROP_SPAN or (reg.y_max - reg.y_min) < MIN_CROP_SPAN:
+                raise ValueError(f"display_crop span must be >= {MIN_CROP_SPAN} on both axes")
         return self
 
 
@@ -70,6 +109,62 @@ class PanelPlan(BaseModel):
     project_slug: str
     chapter_number: str
     items: List[PanelPlanItem] = Field(..., min_length=1)
+
+
+def _apply_vlm_crop_metadata(
+    meta: Dict[str, Any],
+    item: PanelPlanItem,
+    width: int,
+    height: int,
+) -> None:
+    """Populate VLM-authored classification & crop metadata and strip legacy Decision API keys."""
+    meta["authored_by"] = "vlm"
+    meta["decision_valid"] = True
+    meta["crop_safe"] = item.crop_safe
+    meta["text_detection_uncertain"] = item.text_detection_uncertain
+    for legacy_key in (
+        "decision_model",
+        "decision_policy",
+        "crop_confidence",
+        "raw_crop_edges_pct",
+        "group_confidence",
+        "crop_policy_version",
+        "review_reason",
+    ):
+        meta.pop(legacy_key, None)
+
+    if item.group == PanelStatus.ACTIVE:
+        if item.crop_edges_pct is not None:
+            edges = {k: int(item.crop_edges_pct.get(k, 0)) for k in VALID_CROP_EDGES}
+            box = {
+                "x_min": round(edges["left"] / 100.0, 4),
+                "y_min": round(edges["top"] / 100.0, 4),
+                "x_max": round(1.0 - edges["right"] / 100.0, 4),
+                "y_max": round(1.0 - edges["bottom"] / 100.0, 4),
+            }
+            meta["crop_edges_pct"] = edges
+            meta["display_crop"] = box
+            meta["crop_method"] = "vlm_4sided_pct"
+        elif item.display_crop is not None:
+            reg = Region.model_validate(item.display_crop)
+            box = {
+                "x_min": round(reg.x_min, 4),
+                "y_min": round(reg.y_min, 4),
+                "x_max": round(reg.x_max, 4),
+                "y_max": round(reg.y_max, 4),
+            }
+            meta["display_crop"] = box
+            meta["crop_method"] = "vlm_display_crop"
+            meta.pop("crop_edges_pct", None)
+        else:
+            box = {"x_min": 0.0, "y_min": 0.0, "x_max": 1.0, "y_max": 1.0}
+            meta["display_crop"] = box
+            meta["crop_method"] = "vlm_full_frame"
+            meta.pop("crop_edges_pct", None)
+        meta["tall_motion_hint"] = item.tall_motion_hint or compute_deterministic_motion(width, height, box)
+    else:
+        for crop_key in ("display_crop", "crop_edges_pct", "crop_method", "tall_motion_hint"):
+            meta.pop(crop_key, None)
 
 
 def _compute_split_intervals(
@@ -201,8 +296,7 @@ def apply_panel_plan(
                     meta["source_raw_sha256s"] = [orig.sha256]
             if orig.vcs_start is not None and orig.vcs_end is not None and "source_vcs_range" not in meta:
                 meta["source_vcs_range"] = [orig.vcs_start, orig.vcs_end]
-            if item.tall_motion_hint:
-                meta["tall_motion_hint"] = item.tall_motion_hint
+            _apply_vlm_crop_metadata(meta, item, orig.width, orig.height)
             notes = item.reason or f"repack:{item.op.value}"
             if item.group == PanelStatus.CONTEXT_ONLY and "text_only" not in notes.lower():
                 notes = f"text_only | {notes}"
@@ -315,8 +409,7 @@ def apply_panel_plan(
                             meta["source_raw_panels"] = list(item.source_panel_ids)
                             meta["source_raw_sha256s"] = [src.sha256]
                         meta.setdefault("source_vcs_range", [v_top, v_bottom])
-                    if item.tall_motion_hint:
-                        meta["tall_motion_hint"] = item.tall_motion_hint
+                    _apply_vlm_crop_metadata(meta, item, src.width, src.height)
                     notes = item.reason or f"repack:{item.op.value}"
                     if item.group == PanelStatus.CONTEXT_ONLY and "text_only" not in notes.lower():
                         notes = f"text_only | {notes}"
@@ -373,8 +466,7 @@ def apply_panel_plan(
                     "source_raw_sha256s": [s.sha256 for s in src_items],
                     "source_vcs_range": [v_top, v_bottom],
                 }
-                if item.tall_motion_hint:
-                    meta["tall_motion_hint"] = item.tall_motion_hint
+                _apply_vlm_crop_metadata(meta, item, final_w, final_h)
 
                 notes = item.reason or f"repack:{item.op.value}"
                 if item.group == PanelStatus.CONTEXT_ONLY and "text_only" not in notes.lower():

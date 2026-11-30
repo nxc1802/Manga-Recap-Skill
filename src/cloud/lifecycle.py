@@ -116,8 +116,8 @@ def estimate_workload_budgets(
     *,
     gpu: bool = True,
     max_session_sec: int = MAX_KAGGLE_GPU_SESSION_SEC,
-    queue_notice_sec: float = 300.0,
-    queue_timeout_sec: Optional[float] = 900.0,
+    queue_notice_sec: float = 30.0,
+    queue_timeout_sec: Optional[float] = 60.0,
     dataset_transfer_timeout_sec: float = 600.0,
 ) -> WorkloadBudget:
     """Computes realistic separated timeouts from chapter/segment volume."""

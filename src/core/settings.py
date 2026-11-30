@@ -9,8 +9,6 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
-from src.core.errors import ProviderAuthError
-
 
 _DOTENV_LOADED = False
 
@@ -87,20 +85,6 @@ def get_runtime_settings(*, load_env: bool = False) -> RuntimeSettings:
         vieneu_force_neural=os.getenv("VIENEU_FORCE_NEURAL") == "1",
         hf_home=Path(os.getenv("HF_HOME", str(Path.home() / ".cache" / "huggingface" / "hub"))),
     )
-
-
-def resolve_gemini_api_key(explicit_key: Optional[str] = None, *, load_env: bool = False) -> str:
-    """Resolve Gemini Decision API key from explicit argument, GEMINI_API_KEY, or GOOGLE_API_KEY."""
-    if load_env:
-        load_runtime_dotenv()
-    key = explicit_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if not key or not key.strip():
-        raise ProviderAuthError(
-            "Missing GEMINI_API_KEY in environment or .env for gemini-decision-1.",
-            category="auth",
-            provider="decision",
-        )
-    return key.strip()
 
 
 def resolve_hf_token(explicit_token: Optional[str] = None) -> str:

@@ -131,13 +131,6 @@ def build_parser() -> JsonAwareArgumentParser:
     p_pinspect.add_argument("-c", "--chapter", required=True, help="Chapter number")
     p_pinspect.add_argument("--panels", required=True, help="Comma-separated panel IDs to inspect")
 
-    # 4e. decide
-    p_decide = subparsers.add_parser("decide", help="Classify panels, resolve splits/merges, and assign 4-sided crops via gemini-decision-1", parents=[common_parent])
-    p_decide.add_argument("-p", "--project", required=True, help="Project slug")
-    p_decide.add_argument("-c", "--chapter", required=True, help="Chapter number")
-    p_decide.add_argument("--workers", type=int, default=2, help="Concurrent Decision API requests (default: 2)")
-    p_decide.add_argument("--refresh", action="store_true", help="Bypass cached Decision API answers and re-query")
-
     # 5. tts
     p_tts = subparsers.add_parser("tts", help="Synthesize audio for script segments", parents=[common_parent])
     p_tts.add_argument("-p", "--project", required=True, help="Project slug")
@@ -258,8 +251,8 @@ def build_parser() -> JsonAwareArgumentParser:
     p_stp.add_argument("--reviewer", default="user", help="Reviewer identifier (default: user)")
 
     # Canonical V7 stage commands
-    # 19. prepare (crawl -> segment -> decide)
-    p_prep = subparsers.add_parser("prepare", help="Prepare chapter assets (crawl, segment, decision routing)", parents=[common_parent])
+    # 19. prepare (crawl -> segment)
+    p_prep = subparsers.add_parser("prepare", help="Prepare chapter assets (crawl and segment)", parents=[common_parent])
     p_prep.add_argument("-p", "--project", required=True, help="Project slug")
     p_prep.add_argument("-c", "--chapter", required=True, help="Chapter number")
     p_prep.add_argument("-u", "--url", default=None, help="Source URL to scrape")
@@ -268,7 +261,6 @@ def build_parser() -> JsonAwareArgumentParser:
     p_prep.add_argument("--verify", action="store_true", help="Perform strict image integrity and continuity verification")
     p_prep.add_argument("--target-width", type=int, default=1080, help="Target panel width")
     p_prep.add_argument("--force", action="store_true", help="Force re-segmentation")
-    p_prep.add_argument("--workers", type=int, default=2, help="Concurrent Decision API requests (default: 2)")
 
     # 20. preview (validate script -> TTS -> preview render -> review pack)
     p_prv = subparsers.add_parser("preview", help="Produce Chapter 1 preview video and static review pack", parents=[common_parent])
@@ -327,7 +319,6 @@ def _handle_prepare(args: argparse.Namespace) -> Dict[str, Any]:
         verify=bool(getattr(args, "verify", False)),
         target_width=getattr(args, "target_width", 1080),
         force=bool(getattr(args, "force", False)),
-        workers=getattr(args, "workers", 2),
     )
 
 
@@ -388,7 +379,6 @@ COMMAND_REGISTRY: Dict[str, Any] = {
     "segment": "src.cli.segment_cmd:handle_segment",
     "repack": "src.cli.segment_cmd:handle_repack",
     "panel-inspect": "src.cli.segment_cmd:handle_panel_inspect",
-    "decide": "src.cli.segment_cmd:handle_decide",
     "tts": "src.cli.tts_cmd:handle_tts",
     "render": "src.cli.render_cmd:handle_render",
     "compile": "src.cli.compile_cmd:handle_compile",

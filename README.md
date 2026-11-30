@@ -1,6 +1,6 @@
 # Manga Recap V7 (Core-Only)
 
-The coding agent reads manga panels and writes single-narrator Vietnamese recaps. Python CLI tools ingest and segment pages, run closed-set panel routing (`gemini-decision-1`), synthesize speech locally or on Kaggle Dual-T4 GPU with VieNeu-TTS v3 Turbo, render 16:9 `landscape_fit` videos with FFmpeg, archive to private Hugging Face datasets, and publish/verify on YouTube. Project state lives under `data/projects/<slug>/`.
+The coding agent reads manga panels, authors panel classification & 4-sided crops (`panel_plan.json`), and writes single-narrator Vietnamese recaps. Python CLI tools ingest and segment pages, apply deterministic `repack`, synthesize speech locally or on Kaggle Dual-T4 GPU with VieNeu-TTS v3 Turbo, render 16:9 `landscape_fit` videos with FFmpeg, archive to private Hugging Face datasets, and publish/verify on YouTube. Project state lives under `data/projects/<slug>/`.
 
 ## Quick Start
 
@@ -13,7 +13,6 @@ manga-recap --help
 ```
 
 Optional credentials (see `.env.example`):
-- **Decision routing:** `GEMINI_API_KEY` (`gemini-decision-1`, closed-set panel grouping, guarded 4-sided edge trims `{0..40%}`).
 - **Kaggle Dual-T4 Policy B GPU:** `KAGGLE_API_TOKEN` or managed local registry (`manga-recap cloud accounts`).
 - **Hugging Face Archive:** `HF_TOKEN` (private dataset snapshots & SHA-256 verification).
 - **YouTube Upload:** Optional extras `uv pip install -e ".[youtube]"` plus Desktop OAuth `client_secrets.json` configured via `manga-recap youtube accounts`.
@@ -34,7 +33,7 @@ Optional credentials (see `.env.example`):
 
 ## Granular Repair & Utility Commands
 
-`crawl`, `segment`, `decide`, `repack`, `panel-inspect`, `inspect`, `tts`, `visual-plan`, `render`, `review-pack`, `cloud run|produce-series|pull|reconcile|accounts|info`, `youtube metadata|upload|verify|auth|accounts`.
+`crawl`, `segment`, `repack`, `panel-inspect`, `inspect`, `tts`, `visual-plan`, `render`, `review-pack`, `cloud run|produce-series|pull|reconcile|accounts|info`, `youtube metadata|upload|verify|auth|accounts`.
 
 Standalone maintenance scripts (outside production runtime):
 - Legacy V4/V5 project migration: `.venv/bin/python scripts/migrate_legacy_project.py`

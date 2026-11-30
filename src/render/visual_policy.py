@@ -20,12 +20,15 @@ def _reject_incompatible_legacy_crop(metadata: dict | None) -> None:
     if (
         metadata.get("crop_method") == "legacy_9preset"
         or metadata.get("decision_policy") in ("legacy_9preset", "9preset_safe")
-        or ("center_crop_preset" in metadata and metadata.get("crop_method") != "4sided_pct")
+        or (
+            "center_crop_preset" in metadata
+            and metadata.get("crop_method") not in ("4sided_pct", "vlm_4sided_pct", "vlm_display_crop", "vlm_full_frame")
+        )
     ):
         raise ValueError(
             "Incompatible legacy 9-preset crop metadata detected; run "
             "'python scripts/migrate_legacy_project.py --project-dir <dir> --apply' "
-            "or 'manga-recap decide --refresh' before rendering."
+            "or 'manga-recap repack' before rendering."
         )
 
 

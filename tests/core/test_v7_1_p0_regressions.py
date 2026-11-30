@@ -37,7 +37,6 @@ from src.core.series_setup import record_series_setup
 from src.core.storage import atomic_write_json, calculate_sha256, load_manifest
 from src.core.version import APP_VERSION
 from src.core.workflow import approve_chapter_preview, preview_chapter, produce_chapters
-from src.ingest.decision import run_decision_pipeline
 from src.providers.kaggle import KaggleExecutionError, KaggleSubmitAmbiguousError
 
 
@@ -287,104 +286,6 @@ def test_bug03_canonical_produce_routes_kaggle_via_chunk_planner(tmp_path, monke
     assert out["compute"] == "kaggle"
     fake_svc.dispatch_series_chunks.assert_called_once()
     fake_svc.dispatch_series_job.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
-# BUG-05: lazy API key resolution when Pass 1 is cached but Pass 2/split misses
-# ---------------------------------------------------------------------------
-
-
-def test_bug05_lazy_api_key_resolves_on_later_phase_miss_and_skips_on_warm_cache(tmp_path, monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    chap_dir = tmp_path / "ch1"
-    panels_dir = chap_dir / "panels"
-    raw_dir = chap_dir / "raw"
-    panels_dir.mkdir(parents=True, exist_ok=True)
-    raw_dir.mkdir(parents=True, exist_ok=True)
-
-    # Create a tall panel + matching raw image so split_at can extract child panels
-    img_path = panels_dir / "panel_001.jpg"
-    raw_path = raw_dir / "page_001.jpg"
-    img = Image.new("RGB", (600, 1800), (200, 200, 200))
-    img.save(img_path, "JPEG")
-    img.save(raw_path, "JPEG")
-    sha = calculate_sha256(img_path)
-
-    manifest = PanelManifest(
-        project_slug="bug05",
-        chapter_number="1",
-        panels=[
-            PanelItem(
-                panel_id="panel_001",
-                sequence_number=1,
-                filename="panel_001.jpg",
-                relative_path="panels/panel_001.jpg",
-                source_image="page_001.jpg",
-                crop_box=[0, 0, 600, 1800],
-                width=600,
-                height=1800,
-                aspect_ratio=600 / 1800,
-                sha256=sha,
-                vcs_start=0,
-                vcs_end=1800,
-                status=PanelStatus.ACTIVE,
-            )
-        ],
-    )
-    atomic_write_json(chap_dir / "manifest.json", manifest)
-
-    # First run with explicit api_key populates Pass 1, split, and Pass 2 cache
-    seen_keys = []
-
-    def _fake_eval(path, w, h, key, client=None, config=None):
-        seen_keys.append(key)
-        is_tall = h > 1200
-        return {
-            "answers": {
-                "panel_group": {"choice": "group_1_story_art", "confidence": 0.95},
-                "structure_action": {"choice": "needs_split" if is_tall else "ok_single", "confidence": 0.95},
-                "crop_top": {"choice": "0", "confidence": 0.95},
-                "crop_bottom": {"choice": "0", "confidence": 0.95},
-                "crop_left": {"choice": "0", "confidence": 0.95},
-                "crop_right": {"choice": "0", "confidence": 0.95},
-            },
-            "blocked": False,
-        }
-
-    def _fake_cuts(ch_d, pid, ratio, key, client=None, config=None):
-        seen_keys.append(key)
-        return {"cuts": [0.5], "reason": "mid"}
-
-    monkeypatch.setattr("src.ingest.decision._evaluate_panel_raw", _fake_eval)
-    monkeypatch.setattr("src.ingest.decision._choose_cut_ratios_detailed", _fake_cuts)
-
-    run_decision_pipeline(chap_dir, api_key="test-key-1")
-    assert all(k == "test-key-1" for k in seen_keys)
-
-    # Second run: complete warm cache -> zero requests, works even with NO GEMINI_API_KEY
-    seen_keys.clear()
-    run_decision_pipeline(chap_dir, api_key=None)
-    assert seen_keys == []
-
-    # Now invalidate only one Pass 2 child entry while Pass 1 stays cached
-    cache_path = chap_dir / "decision_cache.json"
-    import json
-    cache_data = json.loads(cache_path.read_text(encoding="utf-8"))
-    for k in list(cache_data.keys()):
-        if k.startswith("__pass2_") or k == "panel_001":
-            if k.startswith("__pass2_"):
-                del cache_data[k]
-    # Restore raw manifest to trigger Pass 1 warm hit + split warm hit + Pass 2 miss
-    atomic_write_json(chap_dir / "manifest.json", manifest)
-    img.save(img_path, "JPEG")
-    atomic_write_json(cache_path, cache_data)
-
-    monkeypatch.setenv("GEMINI_API_KEY", "resolved-late-key")
-    seen_keys.clear()
-    run_decision_pipeline(chap_dir, api_key=None)
-    assert len(seen_keys) >= 1
-    assert all(k == "resolved-late-key" for k in seen_keys)
 
 
 # ---------------------------------------------------------------------------

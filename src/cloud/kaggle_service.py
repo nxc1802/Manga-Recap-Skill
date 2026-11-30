@@ -289,7 +289,7 @@ class KaggleCloudService:
         poll_interval: int = 6,
         timeout_seconds: Optional[int] = None,
         queue_timeout_seconds: Optional[float] = None,
-        queue_notice_seconds: float = 300.0,
+        queue_notice_seconds: float = 30.0,
         dataset_timeout_seconds: float = 600.0,
         job_type: str = "produce",
         render_workers: int = 4,
@@ -297,7 +297,104 @@ class KaggleCloudService:
         series_chapters: Optional[List[str]] = None,
         compile_feature: bool = False,
     ) -> Dict[str, Any]:
-        """Dispatches a chapter or series job to Kaggle Dual-T4 Cloud, monitors progress, and syncs outputs."""
+        """Dispatches a chapter or series job to Kaggle Dual-T4 Cloud, rotating accounts on 60s queue timeout."""
+        accounts = getattr(self, "_accounts", None) or []
+        if not wait or len(accounts) <= 1:
+            return self._dispatch_chapter_job_single_account(
+                project_slug,
+                chapter_number,
+                kernel_slug=kernel_slug,
+                gpu=gpu,
+                wait=wait,
+                poll_interval=poll_interval,
+                timeout_seconds=timeout_seconds,
+                queue_timeout_seconds=queue_timeout_seconds,
+                queue_notice_seconds=queue_notice_seconds,
+                dataset_timeout_seconds=dataset_timeout_seconds,
+                job_type=job_type,
+                render_workers=render_workers,
+                encoder_preference=encoder_preference,
+                series_chapters=series_chapters,
+                compile_feature=compile_feature,
+            )
+
+        series = series_chapters is not None
+        project = get_project_dir(project_slug)
+        job_state_path = (project if series else (project / "chapters" / str(chapter_number))) / "cloud_job.json"
+        start_idx = getattr(self, "_account_index", 0)
+        ordered_indices = [(start_idx + offset) % len(accounts) for offset in range(len(accounts))]
+        queued_accounts: List[str] = []
+
+        for attempt_idx, acct_idx in enumerate(ordered_indices):
+            if acct_idx != self._account_index:
+                self._select_account(acct_idx)
+            if not self.is_authenticated:
+                continue
+            cand_slug = (
+                None
+                if kernel_slug is None
+                else (kernel_slug if attempt_idx == 0 else f"{kernel_slug}-{attempt_idx}")
+            )
+            try:
+                return self._dispatch_chapter_job_single_account(
+                    project_slug,
+                    chapter_number,
+                    kernel_slug=cand_slug,
+                    gpu=gpu,
+                    wait=wait,
+                    poll_interval=poll_interval,
+                    timeout_seconds=timeout_seconds,
+                    queue_timeout_seconds=queue_timeout_seconds,
+                    queue_notice_seconds=queue_notice_seconds,
+                    dataset_timeout_seconds=dataset_timeout_seconds,
+                    job_type=job_type,
+                    render_workers=render_workers,
+                    encoder_preference=encoder_preference,
+                    series_chapters=series_chapters,
+                    compile_feature=compile_feature,
+                )
+            except KaggleQueueTimeoutError as exc:
+                queued_accounts.append(self.account_name)
+                if attempt_idx + 1 < len(ordered_indices):
+                    logger.warning(
+                        f"Kaggle account '{self.account_name}' remained QUEUED past timeout "
+                        f"({len(queued_accounts)}/{len(ordered_indices)}); switching to next account..."
+                    )
+                    job_state_path.unlink(missing_ok=True)
+                    continue
+                raise KaggleQueueTimeoutError(
+                    f"All {len(queued_accounts)} Kaggle accounts remained QUEUED "
+                    f"({', '.join(queued_accounts)}); stopping.",
+                    category="queue_timeout",
+                    provider="kaggle",
+                ) from exc
+
+        raise KaggleQueueTimeoutError(
+            f"All {len(queued_accounts)} Kaggle accounts remained QUEUED "
+            f"({', '.join(queued_accounts)}); stopping.",
+            category="queue_timeout",
+            provider="kaggle",
+        )
+
+    def _dispatch_chapter_job_single_account(
+        self,
+        project_slug: str,
+        chapter_number: str,
+        kernel_slug: Optional[str] = None,
+        gpu: bool = True,
+        wait: bool = True,
+        poll_interval: int = 6,
+        timeout_seconds: Optional[int] = None,
+        queue_timeout_seconds: Optional[float] = None,
+        queue_notice_seconds: float = 30.0,
+        dataset_timeout_seconds: float = 600.0,
+        job_type: str = "produce",
+        render_workers: int = 4,
+        encoder_preference: str = "auto",
+        series_chapters: Optional[List[str]] = None,
+        compile_feature: bool = False,
+    ) -> Dict[str, Any]:
+        """Dispatches a chapter or series job to Kaggle Dual-T4 Cloud on the currently bound account."""
         if job_type not in {"tts", "render", "produce"}:
             raise ValueError("Unknown cloud job type")
         if not gpu:
@@ -312,7 +409,7 @@ class KaggleCloudService:
         chapter = project / "chapters" / str(chapter_number)
         job_state_path = (project if series else chapter) / "cloud_job.json"
 
-        resolved_queue_timeout: Optional[float] = 900.0 if queue_timeout_seconds is None else (
+        resolved_queue_timeout: Optional[float] = 60.0 if queue_timeout_seconds is None else (
             None if float(queue_timeout_seconds) <= 0 else float(queue_timeout_seconds)
         )
         budget = estimate_workload_budgets(
@@ -774,7 +871,7 @@ class KaggleCloudService:
             saved_budget = job_dict.get("budget") or {}
             if saved_budget.get("client_poll_timeout_sec"):
                 poll_timeout = int(saved_budget["client_poll_timeout_sec"])
-                queue_notice = float(saved_budget.get("queue_notice_sec", 300.0))
+                queue_notice = float(saved_budget.get("queue_notice_sec", 30.0))
                 queue_timeout = saved_budget.get("queue_timeout_sec")
             else:
                 budget = estimate_workload_budgets(
@@ -883,8 +980,8 @@ class KaggleCloudService:
         target_kernel_ref: str,
         *,
         timeout_seconds: int = 3600,
-        queue_timeout_seconds: Optional[float] = 300.0,
-        queue_notice_seconds: Optional[float] = 300.0,
+        queue_timeout_seconds: Optional[float] = 60.0,
+        queue_notice_seconds: Optional[float] = 30.0,
         poll_interval: int = 6,
         heartbeat_interval_sec: float = 30.0,
         label: str = "Series",

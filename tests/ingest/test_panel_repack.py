@@ -221,3 +221,165 @@ def test_adaptive_display_box_and_simple_subtitle_chunker():
     assert chunks[0] == "Câu ngắn giữ nguyên."
     assert "\n" in chunks[1]  # 2nd sentence fits cleanly as 1 two-line cue
     assert len(chunks) == 4    # 3rd sentence (>104 chars) splits into 2 balanced cues
+
+
+def test_panel_plan_item_validates_crop_edges_and_display_crop():
+    p1 = PanelPlanItem(
+        op=PanelPlanOp.KEEP,
+        source_panel_ids=["panel_001"],
+        group=PanelStatus.ACTIVE,
+        crop_edges_pct={"left": 10, "top": 20, "right": 10, "bottom": 0},
+    )
+    assert p1.crop_edges_pct == {"left": 10, "top": 20, "right": 10, "bottom": 0}
+
+    p2 = PanelPlanItem(
+        op=PanelPlanOp.KEEP,
+        source_panel_ids=["panel_002"],
+        group=PanelStatus.ACTIVE,
+        display_crop={"x_min": 0.1, "y_min": 0.1, "x_max": 0.9, "y_max": 0.9},
+    )
+    assert p2.display_crop is not None
+
+    with pytest.raises(ValueError, match="not both"):
+        PanelPlanItem(
+            op=PanelPlanOp.KEEP,
+            source_panel_ids=["panel_001"],
+            crop_edges_pct={"left": 10},
+            display_crop={"x_min": 0.1, "y_min": 0.0, "x_max": 0.9, "y_max": 1.0},
+        )
+    with pytest.raises(ValueError, match="0..40"):
+        PanelPlanItem(
+            op=PanelPlanOp.KEEP,
+            source_panel_ids=["panel_001"],
+            crop_edges_pct={"left": 45},
+        )
+    with pytest.raises(ValueError, match="exceeds 60%"):
+        PanelPlanItem(
+            op=PanelPlanOp.KEEP,
+            source_panel_ids=["panel_001"],
+            crop_edges_pct={"left": 40, "right": 30},
+        )
+    with pytest.raises(ValueError, match=">= 0.4"):
+        PanelPlanItem(
+            op=PanelPlanOp.KEEP,
+            source_panel_ids=["panel_001"],
+            display_crop={"x_min": 0.3, "y_min": 0.0, "x_max": 0.6, "y_max": 1.0},
+        )
+
+
+def test_repack_populates_vlm_crop_metadata_and_feeds_visual_plan_directly(tmp_path):
+    chap_dir = _make_synthetic_chapter(tmp_path)
+    manifest = load_manifest(chap_dir)
+    p1, p2, p3 = [p.panel_id for p in manifest.panels]
+
+    plan = PanelPlan(
+        project_slug="test_proj",
+        chapter_number="1",
+        items=[
+            PanelPlanItem(
+                op=PanelPlanOp.KEEP,
+                source_panel_ids=[p1],
+                group=PanelStatus.ACTIVE,
+                crop_edges_pct={"left": 10, "top": 0, "right": 10, "bottom": 20},
+                reason="vlm_trim",
+            ),
+            PanelPlanItem(
+                op=PanelPlanOp.KEEP,
+                source_panel_ids=[p2],
+                group=PanelStatus.CONTEXT_ONLY,
+                reason="vlm_context",
+            ),
+            PanelPlanItem(
+                op=PanelPlanOp.SPLIT,
+                source_panel_ids=[p3],
+                group=PanelStatus.ACTIVE,
+                split_parts=2,
+                display_crop={"x_min": 0.05, "y_min": 0.0, "x_max": 0.95, "y_max": 1.0},
+                reason="vlm_split_crop",
+            ),
+        ],
+    )
+    res = apply_panel_plan(chap_dir, plan)
+    assert res["fast_path"] == "structural_staged"
+
+    updated = load_manifest(chap_dir)
+    m0 = updated.panels[0].evidence_metadata
+    assert m0["authored_by"] == "vlm"
+    assert m0["crop_method"] == "vlm_4sided_pct"
+    assert m0["crop_safe"] is True
+    assert m0["text_detection_uncertain"] is False
+    assert m0["display_crop"] == {"x_min": 0.1, "y_min": 0.0, "x_max": 0.9, "y_max": 0.8}
+
+    m1 = updated.panels[1].evidence_metadata
+    assert "display_crop" not in m1
+    assert "crop_edges_pct" not in m1
+
+    m2 = updated.panels[2].evidence_metadata
+    assert m2["crop_method"] == "vlm_display_crop"
+    assert m2["display_crop"] == {"x_min": 0.05, "y_min": 0.0, "x_max": 0.95, "y_max": 1.0}
+
+    script = RecapScript(
+        project_slug="test_proj",
+        chapter_number="1",
+        segments=[
+            ScriptSegment(seq_id="001", evidence_panel_ids=["panel_001", "panel_002"], narrator_text="seg 1", duration=6.0),
+            ScriptSegment(seq_id="002", evidence_panel_ids=["panel_003"], narrator_text="seg 2", duration=8.0),
+        ],
+    )
+    vplan = generate_visual_plan(chap_dir, updated, script, motion_enabled=True)
+    assert len(vplan.shots) == 2
+    assert (vplan.shots[0].source_box.x_min, vplan.shots[0].source_box.x_max, vplan.shots[0].source_box.y_max) == (0.1, 0.9, 0.8)
+    assert vplan.shots[1].motion_type == ProductionMotion.SLOW_PAN_DOWN
+
+
+def test_static_visual_policy_honors_display_crop_and_rejects_unsafe(tmp_path):
+    from src.core.visual_contract import Region, VisualPlan
+    from src.render.visual_policy import validate_visual_plan
+
+    chap_dir = _make_synthetic_chapter(tmp_path)
+    manifest = load_manifest(chap_dir)
+    p1, p2, p3 = [p.panel_id for p in manifest.panels]
+    apply_panel_plan(
+        chap_dir,
+        PanelPlan(
+            project_slug="test_proj",
+            chapter_number="1",
+            items=[
+                PanelPlanItem(
+                    op=PanelPlanOp.KEEP,
+                    source_panel_ids=[p1],
+                    group=PanelStatus.ACTIVE,
+                    display_crop={"x_min": 0.2, "y_min": 0.2, "x_max": 0.8, "y_max": 0.8},
+                ),
+                PanelPlanItem(op=PanelPlanOp.DROP, source_panel_ids=[p2], group=PanelStatus.SKIP),
+                PanelPlanItem(
+                    op=PanelPlanOp.KEEP,
+                    source_panel_ids=[p3],
+                    group=PanelStatus.ACTIVE,
+                    display_crop={"x_min": 0.1, "y_min": 0.0, "x_max": 0.9, "y_max": 1.0},
+                ),
+            ],
+        ),
+    )
+    updated = load_manifest(chap_dir)
+    script = RecapScript(
+        project_slug="test_proj",
+        chapter_number="1",
+        segments=[
+            ScriptSegment(seq_id="001", evidence_panel_ids=["panel_001"], narrator_text="Static crop", duration=2.0),
+            ScriptSegment(seq_id="002", evidence_panel_ids=["panel_003"], narrator_text="Tall static horizontal crop", duration=4.0),
+        ],
+    )
+    vplan = generate_visual_plan(chap_dir, updated, script, target_width=1280, target_height=720, motion_enabled=False)
+    assert vplan.get_shots_for_segment("001")[0].source_box == Region(x_min=0.2, y_min=0.2, x_max=0.8, y_max=0.8)
+    tall_shots = vplan.get_shots_for_segment("002")
+    assert len(tall_shots) > 1
+    assert all(abs(s.source_box.x_min - 0.1) < 1e-6 and abs(s.source_box.x_max - 0.9) < 1e-6 for s in tall_shots)
+
+    updated.panels[0].evidence_metadata["crop_safe"] = False
+    vplan_unsafe = generate_visual_plan(chap_dir, updated, script, target_width=1280, target_height=720, motion_enabled=False)
+    assert vplan_unsafe.get_shots_for_segment("001")[0].source_box == Region()
+    tampered_data = vplan_unsafe.model_dump(mode="json")
+    tampered_data["shots"][0]["source_box"] = {"x_min": 0.2, "y_min": 0.2, "x_max": 0.8, "y_max": 0.8}
+    with pytest.raises(ValueError, match="Unsafe crop"):
+        validate_visual_plan(VisualPlan.model_validate(tampered_data), chap_dir, updated, script, 1280, 720, 30, False)

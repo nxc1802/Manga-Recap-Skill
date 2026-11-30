@@ -415,7 +415,7 @@ def migrate_project_artifacts(
                             meta.pop(k, None)
                         meta["crop_safe"] = False
                         meta["decision_valid"] = False
-                        meta["review_reason"] = "legacy_9preset_migrated_redecide_required"
+                        meta["review_reason"] = "legacy_9preset_migrated_repack_required"
                         p.evidence_metadata = meta
                         p.status = PanelStatus.NEEDS_REVIEW
                         m_changed = True

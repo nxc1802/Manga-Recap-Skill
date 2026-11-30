@@ -5,9 +5,10 @@
 1. **Evidence-Based Scripting Only:**
    - Visually inspect panel crops (`panels/panel_*.jpg`) and multi-panel contact sheets (`contact_sheets/sheet_*.jpg`).
    - Authoring `script.json` from panel filenames or metadata alone is prohibited.
-2. **Decision API vs. Agent Cognition:**
-   - `gemini-decision-1` handles closed-set panel routing only: classifying `active` / `context_only` / `skip` (or `needs_review` on low-confidence/blocked edges), flagging structural `needs_split` / `merge_with_prev` candidates for VCS repack, and proposing guarded 4-sided edge trims (`{0, 10, 20, 30, 40}%` per edge) to **remove white margins, borders, speech bubbles/chat boxes, and watermarks** while focusing on the main artwork; scroll vs static framing is derived deterministically from accepted crop geometry.
-   - Because Stage 3 trims speech bubbles from the rendered visual crop, the **coding agent** MUST read all dialogue from the uncropped `contact_sheets/` / `panels/` and weave every character line directly into the 1:1 Vietnamese narration.
+2. **VLM Panel Classification, Crop & Authoring (`panel_plan.json` + `repack`):**
+   - The coding agent owns panel classification (`active` / `context_only` / `skip`), structural `merge` / `split` / `split_at` / `drop` ops, and guarded 4-sided edge trims (`crop_edges_pct` `{0..40%}` per edge, max `60%` per axis, or `display_crop` with span `>= 0.40`) in `chapters/<N>/panel_plan.json` to **remove white margins, borders, speech bubbles/chat boxes, and watermarks** while focusing on the main artwork; `tall_motion_hint` (`scroll` vs `static`) is derived deterministically from accepted crop geometry unless explicitly overridden.
+   - Apply `panel_plan.json` via `manga-recap repack --project <slug> --chapter <N> --json` before authoring `script.json`.
+   - Because `repack` trims speech bubbles from the rendered visual crop, the **coding agent** MUST read all dialogue from the uncropped `contact_sheets/` / `panels/` and weave every character line directly into the 1:1 Vietnamese narration.
 3. **Human-Gated Quality:**
    - Visual and storytelling fidelity is verified directly by the human reviewer using `video/preview.mp4`, `review_pack.md`, and `review_pack.json`.
 4. **Batch Inspection (5 Panels, 2-Panel Overlap):**

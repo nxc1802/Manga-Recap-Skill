@@ -5,7 +5,7 @@ from src.core.series_setup import require_series_setup
 
 COMMAND_REQUIREMENTS = {
     name: ("series_setup",) for name in (
-        "crawl", "segment", "repack", "panel-inspect", "decide", "prepare",
+        "crawl", "segment", "repack", "panel-inspect", "prepare",
         "tts", "render", "preview", "compile", "produce",
         "cloud", "youtube", "publish", "archive", "clean", "approve", "visual-plan",
     )

@@ -71,7 +71,7 @@ def test_reject_incomplete_or_unconfirmed_answers(tmp_path):
         record_series_setup("sample", answers, project_dir=tmp_path)
 
 
-@pytest.mark.parametrize("command", ["crawl", "segment", "decide", "tts", "render",
+@pytest.mark.parametrize("command", ["crawl", "segment", "repack", "tts", "render",
                                      "compile", "visual-plan", "approve"])
 def test_pipeline_blocks_unconfigured_series(command):
     with pytest.raises(CliValidationError, match="eight"):

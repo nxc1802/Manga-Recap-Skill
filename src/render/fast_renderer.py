@@ -745,15 +745,27 @@ def render_shot_clip(
             canvas_dir=work_dir / "canvases",
         )
         input_args = ["-framerate", str(fps), "-i", str(strip_png)]
+        est_strip_h = target_h + int(round(scaled_max_travel))
+        if est_strip_h * 4 <= 16384:
+            subpixel_k = 4
+        elif est_strip_h * 2 <= 16384:
+            subpixel_k = 2
+        else:
+            subpixel_k = 1
         scaled_y_expr = (
-            f"min({scaled_max_travel:.6f},"
-            f"{scaled_rate:.6f}*min(t,{duration_sec:.6f}))"
+            f"min({scaled_max_travel * subpixel_k:.6f},"
+            f"{scaled_rate * subpixel_k:.6f}*min(t,{duration_sec:.6f}))"
         )
-        pan_parts = ["setsar=1", "format=yuv420p"]
+        pan_parts = ["setsar=1", "format=rgb24"]
+        if subpixel_k > 1:
+            pan_parts.append(f"scale=w=iw:h=ih*{subpixel_k}:flags=bilinear")
         if loop_f:
             pan_parts.append(loop_f)
         pan_parts.append(f"setpts=N/({fps}*TB)")
-        pan_parts.append(f"crop=w={target_w}:h={target_h}:x=0:y='{scaled_y_expr}'")
+        pan_parts.append(f"crop=w={target_w}:h={target_h * subpixel_k}:x=0:y='{scaled_y_expr}'")
+        if subpixel_k > 1:
+            pan_parts.append(f"scale=w={target_w}:h={target_h}:flags=bilinear")
+        pan_parts.append("format=yuv420p")
         base_vf = ",".join(pan_parts)
     else:
         canvas_png = _get_or_create_static_canvas_png(

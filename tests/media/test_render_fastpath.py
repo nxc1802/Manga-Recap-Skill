@@ -438,3 +438,50 @@ def test_render_chapter_single_pass_burn_subtitles_and_preview_promotion(tmp_pat
     approve_preview(root, "unit", review_fingerprint(root), preview_hash)
     final_res = render_chapter(root, "1", quality="final", encoder="libx264")
     assert calculate_sha256(Path(final_res["video_path"])) == preview_hash
+
+
+def test_slow_pan_down_subpixel_smoothness(tmp_path):
+    """Slow vertical pans (< 1 px/frame) must advance every frame without 2px yuv420p snapping."""
+    import numpy as np
+    from src.core.visual_contract import ProductionMotion, Region
+    from src.render.fast_renderer import render_shot_clip
+
+    # Build a tall gradient/textured panel (800x2000) so every 0.25px shift produces distinct luma
+    rng = np.random.default_rng(42)
+    arr = rng.integers(30, 220, (2000, 800, 3), dtype=np.uint8)
+    panel_path = tmp_path / "tall_panel.jpg"
+    Image.fromarray(arr).save(panel_path, "JPEG", quality=95)
+
+    out_clip = tmp_path / "pan_smooth.mp4"
+    task = {
+        "shot_index": 0,
+        "shot_id": "shot_00001",
+        "segment_id": "001",
+        "panel_path": panel_path,
+        "panel_width": 800,
+        "panel_height": 2000,
+        "source_box": Region(),
+        "motion_type": ProductionMotion.SLOW_PAN_DOWN,
+        "duration_sec": 1.0,
+        "quantized_duration_sec": 1.0,
+        "frame_count": 30,
+        "scroll_fraction_per_second": 0.012,  # ~0.4 px/frame at 720p
+        "target_width": 1280,
+        "target_height": 720,
+        "fps": 30,
+        "encoder": "libx264",
+        "quality_mode": "preview",
+        "output_clip_path": out_clip,
+        "work_dir": tmp_path / "work",
+        "burn_subtitles": False,
+    }
+    render_shot_clip(task)
+    assert out_clip.is_file()
+
+    raw = subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-i", str(out_clip), "-frames:v", "30", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+    )
+    frames = np.frombuffer(raw, dtype=np.uint8).reshape(30, 720, 1280)
+    diffs = [float(np.abs(frames[i].astype(float) - frames[i - 1].astype(float)).mean()) for i in range(1, 30)]
+    frozen_frames = sum(1 for d in diffs if d < 0.05)
+    assert frozen_frames == 0, f"Expected 0 frozen frames, got {frozen_frames} (min_diff={min(diffs):.4f})"

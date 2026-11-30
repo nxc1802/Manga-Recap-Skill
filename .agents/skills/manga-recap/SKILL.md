@@ -6,7 +6,7 @@ description: Create Vietnamese manga recap scripts, narration, thumbnails, and v
 
 # Manga Recap (V7 Core-Only)
 
-The coding agent owns visual comprehension, OCR, character tracking, Vietnamese single-narrator scripting, framing cues, and 16:9 thumbnail artwork. Python owns deterministic ingestion, VCS panel segmentation, closed-set `gemini-decision-1` routing, VieNeu-TTS v3 Turbo synthesis, FFmpeg 16:9 `landscape_fit` rendering, Kaggle Dual-T4 Policy B orchestration, Hugging Face archival, and YouTube upload/verification. All series state lives under `data/projects/<slug>/`.
+The coding agent owns visual comprehension, panel classification (`active` / `context_only` / `skip`), structural repack & 4-sided crop decisions (`panel_plan.json`), OCR, character tracking, Vietnamese single-narrator scripting, framing cues, and 16:9 thumbnail artwork. Python owns deterministic ingestion, VCS panel segmentation, deterministic `repack`, VieNeu-TTS v3 Turbo synthesis, FFmpeg 16:9 `landscape_fit` rendering, Kaggle Dual-T4 Policy B orchestration, Hugging Face archival, and YouTube upload/verification. All series state lives under `data/projects/<slug>/`.
 
 ## Core Boundaries
 
@@ -45,9 +45,9 @@ Persist confirmed setup & narrator voice:
 manga-recap prepare --project <slug> --chapter 1 --json
 manga-recap status --project <slug> --chapter 1 --json
 ```
-*(Granular repair tools: `crawl`, `segment`, `decide --refresh`, `repack`, `panel-inspect`, `inspect`.)*
+*(Granular repair tools: `crawl`, `segment`, `repack`, `panel-inspect`, `inspect`.)*
 
-Runs ingestion, VCS segmentation, contact-sheet building, and closed-set `gemini-decision-1` classification (`active`, `context_only`, `skip`, `needs_review`, `needs_split`/`merge_with_prev`, guarded 4-sided edge trims `{0..40%}`). `prepare` never writes `script.json`. Confirm `status` reports `next_action: "author_script"` and resolve required `needs_review` panels before authoring.
+Runs ingestion, VCS segmentation, and contact-sheet building. `prepare` never writes `panel_plan.json` or `script.json`. Confirm `status` reports `next_action: "author_script"`.
 
 ---
 
@@ -56,6 +56,7 @@ Runs ingestion, VCS segmentation, contact-sheet building, and closed-set `gemini
 Read `characters.json`, `story_summary.md`, `manifest.json`, and inspect `contact_sheets/` + high-res `panels/`:
 - Guides: [Vision & Framing](references/vision.md) · [Vietnamese Narration](references/narration.md) · [Characters & Continuity](references/characters.md) · [Script Template](templates/script.json.template)
 - Inspect in overlapping batches (5 panels, 2-panel overlap); set `"status": "needs_review"` + `[CAN_XAC_MINH: <reason>]` on ambiguous/cropped evidence.
+- **VLM Panel Classification & Crop (`panel_plan.json` + `repack`):** Author `chapters/<N>/panel_plan.json` classifying each panel (`active`, `context_only`, `skip`), structural ops (`keep`, `merge`, `split`, `split_at`, `drop`), and guarded 4-sided edge trims (`crop_edges_pct` `{0..40%}` per edge, or `display_crop`) on `active` panels, then run `manga-recap repack --project <slug> --chapter <N> --json` before writing `script.json`.
 - **Panel-by-panel (`1:1`) scripting:** Write one dedicated segment per `active` panel combining **Scene/Expression/Action description + Direct Vietnamese character dialogue** (weaving in any immediately adjacent `context_only` text bubbles). Never summarize or bundle 3+ active panels into one brief overview sentence.
 - Use `voice_strategy: "single_narrator"` and supported camera motions (`static`, `slow_pan_down`, `static_focus`) only.
 - Save atomically to `chapters/1/script.json`, update `characters.json` & `story_summary.md`, then validate:
@@ -109,7 +110,7 @@ manga-recap status --project <slug> --json
 *(Granular tools: `tts`, `visual-plan`, `render`, `compile`, `cloud run|produce-series|pull|reconcile|accounts|info`.)*
 
 - Chapter 1 promotes exact `preview.mp4` bytes to `final.mp4` at the confirmed `Q09` target; changing setup/script invalidates approval and requires re-review.
-- Kaggle runs execute canonical **Dual-T4 Policy B** (`h264_nvenc`, produce `batch_size=16`, standalone TTS `batch_size=32`) via the automatic Chunk Planner on a single pinned account without CPU/single-GPU/account fallbacks.
+- Kaggle runs execute canonical **Dual-T4 Policy B** (`h264_nvenc`, produce `batch_size=16`, standalone TTS `batch_size=32`) via the automatic Chunk Planner. If a kernel stays `QUEUED` past `60s`, it automatically rotates to the next configured Kaggle account and stops if all accounts remain queued.
 - Sync completed remote jobs via `cloud pull`, or refresh remote status via `cloud reconcile` after cancelling in Kaggle UI.
 
 ---

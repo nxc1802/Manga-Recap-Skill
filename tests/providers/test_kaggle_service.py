@@ -154,3 +154,68 @@ def test_render_dispatch_requires_voice_approval_before_kaggle_push(tmp_path, mo
 
     with pytest.raises(StorageFileNotFoundError, match="voice_selection.json"):
         package_payload(proj_dir, "1", tmp_path / "out.tar.gz", "render")
+
+
+def test_dispatch_rotates_account_on_queue_timeout_and_succeeds_on_next(tmp_path, monkeypatch):
+    from src.cloud.account_manager import KaggleAccountManager
+    from src.cloud.kaggle_service import KaggleQueueTimeoutError
+
+    mgr = KaggleAccountManager(tmp_path / "kaggle_accounts.json")
+    mgr.add("acct_1", "KGAT_token_1")
+    mgr.add("acct_2", "KGAT_token_2")
+    monkeypatch.setenv("KAGGLE_ACCOUNTS_FILE", str(mgr.registry_file))
+    monkeypatch.setattr(
+        KaggleCloudService,
+        "_authenticate",
+        lambda self: (setattr(self, "_api", object()), setattr(self, "_username", self.account_name)),
+    )
+    proj_dir = tmp_path / "proj"
+    chap_dir = proj_dir / "chapters" / "1"
+    chap_dir.mkdir(parents=True)
+    monkeypatch.setattr("src.cloud.kaggle_service.get_project_dir", lambda _: proj_dir)
+
+    attempts = []
+
+    def _fake_single(self, *args, **kwargs):
+        attempts.append(self.account_name)
+        if self.account_name == "acct_1":
+            (chap_dir / "cloud_job.json").write_text('{"status":"QUEUE_TIMEOUT"}', encoding="utf-8")
+            raise KaggleQueueTimeoutError("queued", category="queue_timeout", provider="kaggle")
+        return {"status": "success", "account": self.account_name}
+
+    monkeypatch.setattr(KaggleCloudService, "_dispatch_chapter_job_single_account", _fake_single)
+    svc = KaggleCloudService()
+    res = svc.dispatch_chapter_job("proj", "1", job_type="tts", wait=True)
+    assert attempts == ["acct_1", "acct_2"]
+    assert res["account"] == "acct_2"
+    assert not (chap_dir / "cloud_job.json").exists()
+
+
+def test_dispatch_stops_when_all_four_accounts_queue_timeout(tmp_path, monkeypatch):
+    from src.cloud.account_manager import KaggleAccountManager
+    from src.cloud.kaggle_service import KaggleQueueTimeoutError
+
+    mgr = KaggleAccountManager(tmp_path / "kaggle_accounts.json")
+    for idx in range(1, 5):
+        mgr.add(f"acct_{idx}", f"KGAT_token_{idx}")
+    monkeypatch.setenv("KAGGLE_ACCOUNTS_FILE", str(mgr.registry_file))
+    monkeypatch.setattr(
+        KaggleCloudService,
+        "_authenticate",
+        lambda self: (setattr(self, "_api", object()), setattr(self, "_username", self.account_name)),
+    )
+    proj_dir = tmp_path / "proj4"
+    (proj_dir / "chapters" / "1").mkdir(parents=True)
+    monkeypatch.setattr("src.cloud.kaggle_service.get_project_dir", lambda _: proj_dir)
+
+    attempts = []
+
+    def _always_queue(self, *args, **kwargs):
+        attempts.append(self.account_name)
+        raise KaggleQueueTimeoutError("queued", category="queue_timeout", provider="kaggle")
+
+    monkeypatch.setattr(KaggleCloudService, "_dispatch_chapter_job_single_account", _always_queue)
+    svc = KaggleCloudService()
+    with pytest.raises(KaggleQueueTimeoutError, match="All 4 Kaggle accounts remained QUEUED"):
+        svc.dispatch_chapter_job("proj4", "1", job_type="tts", wait=True)
+    assert attempts == ["acct_1", "acct_2", "acct_3", "acct_4"]

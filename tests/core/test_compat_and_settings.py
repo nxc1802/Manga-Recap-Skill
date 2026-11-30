@@ -16,7 +16,7 @@ from scripts.migrate_legacy_project import (
     normalize_stage_type,
     parse_legacy_script_csv,
 )
-from src.core.errors import DomainValidationError, ProviderAuthError
+from src.core.errors import DomainValidationError
 from src.core.project import init_chapter_layout, init_project_layout
 from src.core.schemas import StageType
 from src.core.series_setup import (
@@ -26,7 +26,6 @@ from src.core.series_setup import (
 )
 from src.core.settings import (
     get_runtime_settings,
-    resolve_gemini_api_key,
     resolve_hf_token,
     resolve_kaggle_legacy_token,
 )
@@ -71,12 +70,6 @@ def test_runtime_settings_and_credential_resolution(tmp_path, monkeypatch):
     assert settings.youtube_accounts_dir == tmp_path / "yt"
     assert settings.log_level == "DEBUG"
     assert settings.vieneu_device == "cpu"
-
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    with pytest.raises(ProviderAuthError):
-        resolve_gemini_api_key()
-    assert resolve_gemini_api_key("explicit-key") == "explicit-key"
 
     monkeypatch.setenv("HF_TOKEN", "hf_test_123")
     assert resolve_hf_token() == "hf_test_123"

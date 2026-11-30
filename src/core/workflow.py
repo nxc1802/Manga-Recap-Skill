@@ -1073,24 +1073,6 @@ def inspect_flagged_panels(project_slug: str, chapter_num: str, panel_ids: List[
     return inspect_panels_with_candidates(chap_dir, panel_ids)
 
 
-def decide_chapter_panels(
-    project_slug: str,
-    chapter_num: str,
-    *,
-    workers: int = 2,
-    refresh: bool = False,
-) -> Dict[str, Any]:
-    if not project_slug or chapter_num is None:
-        raise DomainValidationError("Both --project and --chapter are required.")
-    from src.ingest.decision import run_decision_pipeline
-    chap_dir = get_chapter_dir(project_slug, chapter_num)
-    return run_decision_pipeline(
-        chap_dir,
-        max_workers=workers,
-        refresh=refresh,
-    )
-
-
 def prepare_chapter(
     project_slug: str,
     chapter_num: str,
@@ -1101,10 +1083,9 @@ def prepare_chapter(
     verify: bool = False,
     target_width: int = 1080,
     force: bool = False,
-    workers: int = 2,
 ) -> Dict[str, Any]:
     """
-    Canonical Stage 2 (Prepare): crawl/import -> segment -> decide -> inspect summary.
+    Canonical Stage 2 (Prepare): crawl/import -> segment -> inspect summary.
     Never authors creative narration; returns manifest & contact sheets ready for Agent authoring.
     """
     setup = require_series_setup(project_slug)
@@ -1141,9 +1122,6 @@ def prepare_chapter(
         target_width=target_width,
         force=force,
     )
-    decide_res = decide_chapter_panels(
-        project_slug, str(chapter_num), workers=workers, refresh=force
-    )
     inspect_res = inspect_project_or_chapter(project_slug, str(chapter_num))
     update_checkpoint(
         chap_dir,
@@ -1156,7 +1134,6 @@ def prepare_chapter(
         "chapter_number": str(chapter_num),
         "crawl": crawl_res,
         "segment": seg_res,
-        "decide": decide_res,
         "inspect": inspect_res,
         "next_action": "author_script",
     }

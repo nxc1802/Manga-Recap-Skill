@@ -118,7 +118,6 @@ def test_command_registry_exposes_canonical_and_compat_commands():
         "crawl",
         "segment",
         "repack",
-        "decide",
         "inspect",
         "validate",
         "status",
@@ -133,7 +132,7 @@ def test_command_registry_exposes_canonical_and_compat_commands():
     ):
         assert expected in registered_cmds
         assert expected in COMMAND_REGISTRY
-    for retired in ("batch", "review-approve", "review_pack", "tts_benchmark"):
+    for retired in ("batch", "decide", "review-approve", "review_pack", "tts_benchmark"):
         assert retired not in registered_cmds
         assert retired not in COMMAND_REGISTRY
 
@@ -144,10 +143,6 @@ def test_prepare_creates_ingest_artifacts_never_script_and_reports_status(tmp_pa
     proj_dir = _create_test_project(tmp_path)
     import_dir = _create_raw_import_dir(tmp_path, count=2)
 
-    monkeypatch.setattr(
-        "src.core.workflow.decide_chapter_panels",
-        lambda slug, chap, **kw: {"project_slug": slug, "chapter_number": chap, "needs_review_count": 0},
-    )
     res = prepare_chapter(
         "wf-series",
         "1",
@@ -156,6 +151,7 @@ def test_prepare_creates_ingest_artifacts_never_script_and_reports_status(tmp_pa
 
     chap_dir = proj_dir / "chapters" / "1"
     assert res["next_action"] == "author_script"
+    assert "decide" not in res
     assert (chap_dir / "manifest.json").is_file()
     assert not (chap_dir / "script.json").exists()
 
