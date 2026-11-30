@@ -35,12 +35,11 @@ Production standard is strictly **`single_narrator`**:
 
 ---
 
-## 3. N:M Panel Mapping & Soft Pacing Guidance
+## 3. Panel-by-Panel (1:1) Mapping & Soft Pacing Guidance
 
-Segment-to-panel relationships in `script.json` (`evidence_panel_ids` / `panel_ids`) are flexible **N:M**:
-- **1:1 (Standard):** One story beat paired with one key panel.
-- **1:N (Multi-panel beat):** Two or more sequential panels paired with one unified narration (`["panel_002.jpg", "panel_003.jpg"]`) for rapid combat combos or gutter splits.
-- **N:1 (Panel reuse):** Multiple dialogue segments reusing the same wide establishing panel while characters converse.
+Default mapping in `script.json` (`evidence_panel_ids` / `panel_ids`) is **1:1 per `active` panel**:
+- **1:1 (Mandatory Default):** Every `active` panel gets its own dedicated narration segment combining **Scene/Expression/Action description + Direct Vietnamese character dialogue** (in quotes, matching tone). If an adjacent `context_only` text-only panel belongs to that moment, weave its dialogue into the same segment.
+- **1:2 (Rare Exception Only):** Only pair 2 consecutive panels when they are split halves of the exact same single beat. **Never** bundle 3+ active panels into a brief summary sentence.
 - **Selective omission:** Purely redundant filler strips or `skip` panels may be omitted, **but every panel with core dialogue, plot reveals, or decisive combat MUST be retained.** Any omitted active panels appear in `review_pack` for human audit.
 
 **Pacing guidance (soft guideline, not a hard validation error):**

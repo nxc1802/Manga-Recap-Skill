@@ -40,8 +40,8 @@ from src.providers.decision import (
 )
 from src.render.visual_policy import SCROLL_VIEWPORT_H_OVER_W
 
-DECISION_QUESTION_VERSION = "2026-v6.2"
-CROP_POLICY_VERSION = "2026-v6.2-4sided"
+DECISION_QUESTION_VERSION = "2026-v7.2"
+CROP_POLICY_VERSION = "2026-v7.2-4sided"
 CROP_PCT_OPTIONS: Tuple[int, ...] = (0, 10, 20, 30, 40)
 CROP_PCT_KEYS: Tuple[str, ...] = ("0", "10", "20", "30", "40")
 CROP_EDGE_NAMES: Tuple[str, ...] = ("left", "top", "right", "bottom")
@@ -66,11 +66,11 @@ class DecisionPolicyConfig:
     max_height: int = 1024
     max_width: Optional[int] = 1280
     jpeg_quality: int = 82
-    edge_conf_threshold: float = 0.60
-    edge_margin_threshold: float = 0.12
+    edge_conf_threshold: float = 0.55
+    edge_margin_threshold: float = 0.08
     group_conf_threshold: float = 0.55
-    min_crop_width: float = 0.60
-    min_crop_height: float = 0.60
+    min_crop_width: float = 0.50
+    min_crop_height: float = 0.50
     min_crop_area: float = 0.50
     split_min_hw: float = 2.2
     split_min_child_ratio: float = 0.10
@@ -86,11 +86,11 @@ class DecisionPolicyConfig:
 
 
 _EDGE_CRITERIA: Dict[str, str] = {
-    "0": "Keep edge: face, action, or vital text touches edge.",
-    "10": "Trim 10%: outer margin, backdrop, watermark, or filler.",
-    "20": "Trim 20%: outer margin, backdrop, watermark, or filler.",
-    "30": "Trim 30%: wide empty margin, backdrop, or filler.",
-    "40": "Trim 40%: huge blank margin or non-story edge.",
+    "0": "Keep edge: character face, body, or main scene artwork touches edge.",
+    "10": "Trim 10%: outer white margin, border, speech bubble/chat box, watermark, or filler.",
+    "20": "Trim 20%: white margin, speech bubble/chat box, narration box, or outer filler.",
+    "30": "Trim 30%: wide white margin, large speech bubble/chat box, or empty backdrop.",
+    "40": "Trim 40%: huge blank margin, stacked speech bubbles/chat boxes, or non-art edge.",
 }
 
 
@@ -102,8 +102,8 @@ def build_panel_questions(
     hw = round(height / float(max(1, width)), 2)
     ctx = (
         f"Manga panel {width}x{height}px (H/W={hw:.2f}) for 16:9 recap display. "
-        "Preserve character faces, eyes, bodies, action details, and essential story dialogue. "
-        "Trim only safely dispensable outer blank margin, flat backdrop, site watermark, or outer filler. "
+        "Voice-over narration already reads all dialogue aloud, so focus tightly on the main character faces, eyes, bodies, and scene artwork. "
+        "MUST trim outer white/blank margins, panel borders, gutters, speech bubbles, chat boxes, narration boxes, and site watermarks on the edges. "
         "Trim percentages apply independently to original panel edges."
     )
     questions: Dict[str, Dict[str, Any]] = {
@@ -111,9 +111,9 @@ def build_panel_questions(
             "type": "choice",
             "instructions": "Classify this panel into one production group.",
             "criteria": {
-                "group_1_story_art": "Contains manga characters, creatures, action, effects, or scene art (even if overlaid with a site watermark).",
-                "group_2_text_only": "Contains ONLY speech bubbles, narration, SFX, or title card on plain background with NO character or scene drawing.",
-                "group_3_skip": "Standalone site ad banner, standalone translator watermark/logo, dotted separator, or blank transition strip with NO story artwork or dialogue.",
+                "group_1_story_art": "Contains manga characters, creatures, action, effects, or scene art (even if overlaid with a site watermark or speech bubbles).",
+                "group_2_text_only": "Contains ONLY speech bubbles, chat boxes, narration boxes, SFX, or title card on white/plain background with NO character or scene drawing.",
+                "group_3_skip": "Standalone site ad banner, product/cosmetics ad, standalone translator watermark/logo, dotted separator, or blank transition strip with NO story artwork or dialogue.",
             },
         },
         "structure_action": {
@@ -130,8 +130,8 @@ def build_panel_questions(
         questions[f"crop_{side}"] = {
             "type": "choice",
             "instructions": (
-                f"How much of the {side.upper()} edge of this original image can be safely trimmed "
-                "(0-40%) without clipping faces, bodies, action, or essential dialogue?"
+                f"How much of the {side.upper()} edge of this original image should be trimmed "
+                "(0-40%) to remove white margins, borders, speech bubbles/chat boxes, and watermarks while keeping character faces, bodies, and main artwork?"
             ),
             "criteria": dict(_EDGE_CRITERIA),
         }

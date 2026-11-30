@@ -56,6 +56,7 @@ Runs ingestion, VCS segmentation, contact-sheet building, and closed-set `gemini
 Read `characters.json`, `story_summary.md`, `manifest.json`, and inspect `contact_sheets/` + high-res `panels/`:
 - Guides: [Vision & Framing](references/vision.md) · [Vietnamese Narration](references/narration.md) · [Characters & Continuity](references/characters.md) · [Script Template](templates/script.json.template)
 - Inspect in overlapping batches (5 panels, 2-panel overlap); set `"status": "needs_review"` + `[CAN_XAC_MINH: <reason>]` on ambiguous/cropped evidence.
+- **Panel-by-panel (`1:1`) scripting:** Write one dedicated segment per `active` panel combining **Scene/Expression/Action description + Direct Vietnamese character dialogue** (weaving in any immediately adjacent `context_only` text bubbles). Never summarize or bundle 3+ active panels into one brief overview sentence.
 - Use `voice_strategy: "single_narrator"` and supported camera motions (`static`, `slow_pan_down`, `static_focus`) only.
 - Save atomically to `chapters/1/script.json`, update `characters.json` & `story_summary.md`, then validate:
   ```bash
