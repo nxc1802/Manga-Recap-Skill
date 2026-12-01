@@ -1,6 +1,8 @@
 import asyncio
 import os
 import re
+import shutil
+import uuid
 from pathlib import Path
 from typing import Optional, Union
 from urllib.parse import urlparse
@@ -15,7 +17,7 @@ from src.core.utils import get_project_data_dir, slugify_project_title
 from src.crawler.errors import CrawlerError, CrawlerErrorCode
 from src.crawler.extractor import ChapterExtractor
 from src.crawler.registry import SiteAdapterRegistry
-from src.crawler.resolver import SeriesResolver
+from src.crawler.resolver import SeriesResolver, resolve_chapter_url_for_number
 from src.crawler.schemas import URLClassification
 from src.crawler.verifier import ImageVerifier
 
@@ -122,6 +124,7 @@ class CrawlerService:
         Crawls online chapter image URLs and downloads directly to output_raw_dir.
         Supports URL classification (direct image, series landing page, chapter reader).
         """
+        url = resolve_chapter_url_for_number(url, chapter_number, rewrite_embedded_chapter=False)
         output_raw_dir.mkdir(parents=True, exist_ok=True)
 
         # 1. URL classification
@@ -199,6 +202,8 @@ class CrawlerService:
 
             sem = asyncio.Semaphore(5)
             downloaded = []
+            stage_dir = output_raw_dir.parent / f".raw_stage_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+            stage_dir.mkdir(parents=True, exist_ok=True)
 
             async def download_task(seq: int, img_url: str):
                 async with sem:
@@ -209,7 +214,7 @@ class CrawlerService:
                     elif ".webp" in low_url:
                         ext = ".webp"
                     dest_name = f"page_{seq:03d}{ext}"
-                    dest_path = output_raw_dir / dest_name
+                    dest_path = stage_dir / dest_name
                     success = await self.download_image(client, img_url, dest_path, target_reader_url, profile=profile)
                     if success:
                         if strict_verify:
@@ -219,16 +224,31 @@ class CrawlerService:
                                 return
                         downloaded.append(dest_name)
 
-            tasks = [download_task(i + 1, img_url) for i, img_url in enumerate(manga_imgs)]
-            await asyncio.gather(*tasks)
+            try:
+                tasks = [download_task(i + 1, img_url) for i, img_url in enumerate(manga_imgs)]
+                await asyncio.gather(*tasks)
 
-            if not downloaded:
-                raise CrawlerError(
-                    f"No images successfully downloaded for {target_reader_url}",
-                    code=CrawlerErrorCode.PARTIAL_DOWNLOAD,
-                    domain=profile.domain,
-                    url=target_reader_url,
-                )
+                if not downloaded:
+                    raise CrawlerError(
+                        f"No images successfully downloaded for {target_reader_url}",
+                        code=CrawlerErrorCode.PARTIAL_DOWNLOAD,
+                        domain=profile.domain,
+                        url=target_reader_url,
+                    )
+
+                backup_dir = output_raw_dir.parent / f".raw_backup_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+                try:
+                    if output_raw_dir.exists():
+                        output_raw_dir.replace(backup_dir)
+                    stage_dir.replace(output_raw_dir)
+                except Exception:
+                    if backup_dir.exists() and not output_raw_dir.exists():
+                        backup_dir.replace(output_raw_dir)
+                    raise
+                finally:
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+            finally:
+                shutil.rmtree(stage_dir, ignore_errors=True)
 
             return sorted(downloaded)
 

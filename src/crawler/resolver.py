@@ -15,6 +15,47 @@ from src.crawler.errors import CrawlerError, CrawlerErrorCode
 from src.crawler.schemas import SourceProfile, URLClassification
 
 
+_TRAILING_CHAPTER_PREFIX_RE = re.compile(
+    r"(?:[-_/](?:chapter|chap|ep|episode|tap)[-_]?|[?&](?:chapter|episode|ep|chap|episode_no)=)$",
+    re.IGNORECASE,
+)
+_EMBEDDED_CHAPTER_PATTERNS = (
+    re.compile(r"([-_/](?:chapter|chap|ep|episode|tap)[-_/]?)(\d+(?:\.\d+)?)", re.IGNORECASE),
+    re.compile(r"([?&](?:chapter|episode|ep|chap|episode_no)=)(\d+(?:\.\d+)?)", re.IGNORECASE),
+)
+
+
+def resolve_chapter_url_for_number(
+    url: str,
+    chapter_number: Optional[str],
+    *,
+    rewrite_embedded_chapter: bool = False,
+) -> str:
+    """Resolves placeholders, trailing chapter prefixes (e.g. `...-chap-`), or embedded chapter numbers."""
+    if not chapter_number:
+        return url
+    ch_str = str(chapter_number).strip()
+    if not ch_str:
+        return url
+
+    resolved = url
+    for placeholder in ("[CHAPTER_NUMBER]", "{chapter_number}", "{chapter}"):
+        if placeholder in resolved:
+            resolved = resolved.replace(placeholder, ch_str)
+    if resolved != url:
+        return resolved
+
+    if _TRAILING_CHAPTER_PREFIX_RE.search(resolved):
+        return f"{resolved}{ch_str}"
+
+    if rewrite_embedded_chapter:
+        for pat in _EMBEDDED_CHAPTER_PATTERNS:
+            if pat.search(resolved):
+                return pat.sub(rf"\g<1>{ch_str}", resolved, count=1)
+
+    return resolved
+
+
 class SeriesResolver:
     """Classifies URLs and extracts chapter listings from series landing pages."""
 
@@ -42,18 +83,19 @@ class SeriesResolver:
         if any(path.endswith(ext) for ext in self.IMAGE_EXTENSIONS):
             return URLClassification.DIRECT_IMAGE
 
-        # 2. Check profile-specific patterns if present
-        if profile and profile.url_patterns:
-            for pattern in profile.url_patterns:
-                if re.search(pattern, url, re.IGNORECASE):
-                    if "chapter" in pattern.lower() or "viewer" in pattern.lower():
-                        return URLClassification.CHAPTER
-                    return URLClassification.SERIES
-
-        # 3. Chapter URL heuristics
+        # 2. Chapter URL heuristics (must run before broad series profile patterns)
         for cp in self.CHAPTER_PATTERNS:
             if cp.search(url):
                 return URLClassification.CHAPTER
+
+        # 3. Check profile-specific patterns if present
+        if profile and profile.url_patterns:
+            for pattern in profile.url_patterns:
+                if re.search(pattern, url, re.IGNORECASE):
+                    low_pat = pattern.lower()
+                    if "chapter" in low_pat or "chap" in low_pat or "viewer" in low_pat:
+                        return URLClassification.CHAPTER
+                    return URLClassification.SERIES
 
         # 4. Series URL heuristics
         for sp in self.SERIES_PATTERNS:

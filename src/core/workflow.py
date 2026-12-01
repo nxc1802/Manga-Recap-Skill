@@ -1097,9 +1097,17 @@ def prepare_chapter(
         src_val = source_cfg.get("source") or source_cfg.get("url") or source_cfg.get("dir")
         if isinstance(src_val, str) and src_val.strip():
             if src_val.startswith(("http://", "https://")):
-                effective_url = src_val
+                from src.crawler.resolver import resolve_chapter_url_for_number
+                effective_url = resolve_chapter_url_for_number(
+                    src_val, str(chapter_num), rewrite_embedded_chapter=True
+                )
             else:
                 effective_import = src_val
+    elif effective_url:
+        from src.crawler.resolver import resolve_chapter_url_for_number
+        effective_url = resolve_chapter_url_for_number(
+            effective_url, str(chapter_num), rewrite_embedded_chapter=False
+        )
 
     chap_dir = get_chapter_dir(project_slug, chapter_num)
     raw_dir = chap_dir / "raw"

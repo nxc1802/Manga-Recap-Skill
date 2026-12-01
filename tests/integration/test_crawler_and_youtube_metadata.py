@@ -496,3 +496,90 @@ class TestPhaseBCLIIntegration:
         meta = YouTubeMetadata.model_validate(read_json(meta_file))
         assert meta.timestamps[0]["time"] == "00:00"
         assert "00:00 - Tập 1" in meta.description
+
+
+def test_resolve_chapter_url_for_number_and_classify():
+    from src.crawler.registry import SiteAdapterRegistry
+    from src.crawler.resolver import SeriesResolver, resolve_chapter_url_for_number
+    from src.crawler.schemas import URLClassification
+
+    assert (
+        resolve_chapter_url_for_number(
+            "https://truyenqqko.com/truyen-tranh/tho-ren-huyen-thoai-9311-chap-", "2"
+        )
+        == "https://truyenqqko.com/truyen-tranh/tho-ren-huyen-thoai-9311-chap-2"
+    )
+    assert (
+        resolve_chapter_url_for_number(
+            "https://truyenqqko.com/truyen-tranh/tho-ren-huyen-thoai-9311-chap-1",
+            "3",
+            rewrite_embedded_chapter=True,
+        )
+        == "https://truyenqqko.com/truyen-tranh/tho-ren-huyen-thoai-9311-chap-3"
+    )
+    assert (
+        resolve_chapter_url_for_number("https://example.com/manga/chap-{chapter}", "4")
+        == "https://example.com/manga/chap-4"
+    )
+    assert (
+        resolve_chapter_url_for_number(
+            "https://truyenqqko.com/truyen-tranh/tho-ren-huyen-thoai-9311",
+            "2",
+            rewrite_embedded_chapter=True,
+        )
+        == "https://truyenqqko.com/truyen-tranh/tho-ren-huyen-thoai-9311"
+    )
+
+    resolver = SeriesResolver()
+    prof = SiteAdapterRegistry().get_profile("https://truyenqqko.com/truyen-tranh/tho-ren-huyen-thoai-9311-chap-2")
+    assert (
+        resolver.classify_url("https://truyenqqko.com/truyen-tranh/tho-ren-huyen-thoai-9311-chap-2", prof)
+        == URLClassification.CHAPTER
+    )
+
+
+def test_crawl_raw_pages_replaces_stale_raw_directory_atomically(tmp_path, monkeypatch):
+    import asyncio
+    from src.services.crawler_service import CrawlerService
+
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir(parents=True)
+    for idx in range(1, 4):
+        (raw_dir / f"page_{idx:03d}.jpg").write_bytes(b"STALE_CHAPTER_1_BYTES")
+
+    svc = CrawlerService()
+
+    class _FakeResp:
+        def __init__(self, status_code=200, text="", content=b""):
+            self.status_code = status_code
+            self.text = text
+            self.content = content
+
+    html_ch2 = '<div class="page-chapter"><img src="https://cdn.example.com/ch2/1.jpg"><img src="https://cdn.example.com/ch2/2.jpg"></div>'
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, **kw):
+            if "chap-2" in url:
+                return _FakeResp(200, text=html_ch2)
+            return _FakeResp(200, content=b"FRESH_CHAPTER_2_BYTES")
+
+    monkeypatch.setattr("src.services.crawler_service.httpx.AsyncClient", _FakeClient)
+    downloaded = asyncio.run(
+        svc.crawl_raw_pages(
+            url="https://truyenqqko.com/truyen-tranh/demo-chap-",
+            output_raw_dir=raw_dir,
+            chapter_number="2",
+        )
+    )
+    assert downloaded == ["page_001.jpg", "page_002.jpg"]
+    assert sorted(p.name for p in raw_dir.iterdir()) == ["page_001.jpg", "page_002.jpg"]
+    assert (raw_dir / "page_001.jpg").read_bytes() == b"FRESH_CHAPTER_2_BYTES"
