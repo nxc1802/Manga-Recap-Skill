@@ -12,13 +12,16 @@ import tarfile
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from src.cloud.bootstrap import render_worker_stub, safe_extract_tar
 from src.cloud.jobs import load_cloud_job_state, write_cloud_job_state
+from src.cloud.session_pool import KaggleSessionPool
 from src.cloud.lifecycle import (
+    DEFAULT_KAGGLE_QUEUE_TIMEOUT_SEC,
     LifecycleState,
     check_no_duplicate_active_job,
     estimate_workload_budgets,
@@ -296,9 +299,32 @@ class KaggleCloudService:
         encoder_preference: str = "auto",
         series_chapters: Optional[List[str]] = None,
         compile_feature: bool = False,
+        account_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Dispatches a chapter or series job to Kaggle Dual-T4 Cloud, rotating accounts on 60s queue timeout."""
         accounts = getattr(self, "_accounts", None) or []
+        if account_name is not None:
+            for idx, acct in enumerate(accounts):
+                if getattr(acct, "name", None) == account_name or (isinstance(acct, dict) and acct.get("name") == account_name):
+                    self._select_account(idx)
+                    break
+            return self._dispatch_chapter_job_single_account(
+                project_slug,
+                chapter_number,
+                kernel_slug=kernel_slug,
+                gpu=gpu,
+                wait=wait,
+                poll_interval=poll_interval,
+                timeout_seconds=timeout_seconds,
+                queue_timeout_seconds=queue_timeout_seconds,
+                queue_notice_seconds=queue_notice_seconds,
+                dataset_timeout_seconds=dataset_timeout_seconds,
+                job_type=job_type,
+                render_workers=render_workers,
+                encoder_preference=encoder_preference,
+                series_chapters=series_chapters,
+                compile_feature=compile_feature,
+            )
         if not wait or len(accounts) <= 1:
             return self._dispatch_chapter_job_single_account(
                 project_slug,
@@ -750,42 +776,71 @@ class KaggleCloudService:
         )
 
         published: Dict[str, Any] = {}
-        for idx, chunk in enumerate(chunks):
-            chunk_records[idx]["status"] = "running"
-            write_series_chunk_plan(
-                plan_state_path,
-                {
-                    "project_slug": project_slug,
-                    "job_type": job_type,
-                    "all_chapters": numbers,
-                    "skipped_verified": verified_done,
-                    "chunks": chunk_records,
-                    "status": "running",
-                },
-            )
-            chunk_res = self.dispatch_chapter_job(
-                project_slug,
-                chunk.chapters[0],
-                job_type=job_type,
-                series_chapters=list(chunk.chapters),
-                wait=True,
-                compile_feature=False,
-                **kwargs,
-            )
-            chunk_records[idx]["status"] = "synced"
-            if isinstance(chunk_res, dict) and isinstance(chunk_res.get("published"), dict):
-                published.update(chunk_res["published"])
-            write_series_chunk_plan(
-                plan_state_path,
-                {
-                    "project_slug": project_slug,
-                    "job_type": job_type,
-                    "all_chapters": numbers,
-                    "skipped_verified": verified_done,
-                    "chunks": chunk_records,
-                    "status": "running",
-                },
-            )
+        if chunks:
+            pool = KaggleSessionPool(account_manager=getattr(self, "account_manager", None))
+            pool.prune_stale_slots()
+            state_lock = threading.Lock()
+            max_workers = max(1, min(len(chunks), pool.capacity))
+
+            def _run_chunk(idx: int, chunk: Any) -> Dict[str, Any]:
+                job_id = f"{project_slug}:chunk:{idx}:{chunk.chapters[0]}"
+                lease = pool.acquire_slot(job_id, preferred_account=kwargs.get("account_name"))
+                chunk_kwargs = dict(kwargs)
+                if lease is not None and not chunk_kwargs.get("account_name"):
+                    chunk_kwargs["account_name"] = lease.account_name
+                try:
+                    with state_lock:
+                        chunk_records[idx]["status"] = "running"
+                        write_series_chunk_plan(
+                            plan_state_path,
+                            {
+                                "project_slug": project_slug,
+                                "job_type": job_type,
+                                "all_chapters": numbers,
+                                "skipped_verified": verified_done,
+                                "chunks": chunk_records,
+                                "status": "running",
+                            },
+                        )
+                    if lease is not None:
+                        pool.update_slot_state(lease, "RUNNING")
+                    chunk_res = self.dispatch_chapter_job(
+                        project_slug,
+                        chunk.chapters[0],
+                        job_type=job_type,
+                        series_chapters=list(chunk.chapters),
+                        wait=True,
+                        compile_feature=False,
+                        **chunk_kwargs,
+                    )
+                    with state_lock:
+                        chunk_records[idx]["status"] = "synced"
+                        if isinstance(chunk_res, dict) and isinstance(chunk_res.get("published"), dict):
+                            published.update(chunk_res["published"])
+                        write_series_chunk_plan(
+                            plan_state_path,
+                            {
+                                "project_slug": project_slug,
+                                "job_type": job_type,
+                                "all_chapters": numbers,
+                                "skipped_verified": verified_done,
+                                "chunks": chunk_records,
+                                "status": "running",
+                            },
+                        )
+                    return chunk_res
+                finally:
+                    if lease is not None:
+                        pool.release_slot(lease)
+
+            if max_workers == 1:
+                for idx, chunk in enumerate(chunks):
+                    _run_chunk(idx, chunk)
+            else:
+                with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    futures = [executor.submit(_run_chunk, idx, chunk) for idx, chunk in enumerate(chunks)]
+                    for fut in as_completed(futures):
+                        fut.result()
 
         verified_after, remaining = filter_pending_chapters(project, numbers, job_type, series=True)
         feature: Dict[str, Any] = {}

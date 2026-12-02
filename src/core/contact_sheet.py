@@ -24,18 +24,22 @@ class ContactSheetGenerator:
 
     def __init__(
         self,
-        cell_size: int = 480,
+        cell_size: Optional[int] = None,
         columns: int = 4,
-        rows: int = 4,
+        rows: int = 3,
         quality: int = 88,
+        cell_width: int = 400,
+        cell_height: int = 640,
     ):
-        self.cell_size = cell_size
+        self.cell_width = int(cell_size) if cell_size is not None else int(cell_width)
+        self.cell_height = int(cell_size) if cell_size is not None else int(cell_height)
+        self.cell_size = self.cell_width
         self.columns = columns
         self.rows = rows
         self.quality = quality
         self.panels_per_sheet = columns * rows
-        self.canvas_width = cell_size * columns
-        self.canvas_height = cell_size * rows
+        self.canvas_width = self.cell_width * columns
+        self.canvas_height = self.cell_height * rows
 
     def _get_font(self) -> ImageFont.ImageFont:
         font_candidates = [

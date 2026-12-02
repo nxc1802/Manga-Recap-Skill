@@ -341,7 +341,7 @@ def test_contiguous_chunk_planning_and_incremental_series_resume(unit_project, m
             "unit", ["1", "2", "3", "4"], job_type="produce", max_chapters_per_chunk=2, compile_feature=True
         )
     # Chunk 1 succeeded, Chunk 2 failed -> feature compile must NOT run prematurely!
-    assert dispatched_batches == [["1", "2"], ["3", "4"]]
+    assert sorted(dispatched_batches) == [["1", "2"], ["3", "4"]]
     assert compile_calls == []
     done, rem = filter_pending_chapters(project, ["1", "2", "3", "4"], "produce", series=True)
     assert done == ["1", "2"] and rem == ["3", "4"]

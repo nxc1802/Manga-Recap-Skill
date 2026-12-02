@@ -349,7 +349,7 @@ def _finish_chapter(project, number, work, clips, config, quality):
 class _AsyncChapterFinalizer:
     """Bounded CPU finalizer overlapping SRT/audio/mux with GPU workers and pruning verified temps."""
 
-    def __init__(self, project, config, recorder, *, max_workers=1, min_free_disk_mb=256):
+    def __init__(self, project, config, recorder, *, max_workers=2, min_free_disk_mb=256):
         self.project = project
         self.config = config
         self.recorder = recorder
@@ -545,7 +545,7 @@ def _run_scheduled_pipeline(
 
         ctx = mp.get_context("spawn")
         finalizer = (
-            _AsyncChapterFinalizer(project, config, recorder, max_workers=1, min_free_disk_mb=min_free_disk_mb)
+            _AsyncChapterFinalizer(project, config, recorder, max_workers=2, min_free_disk_mb=min_free_disk_mb)
             if render
             else None
         )
@@ -916,7 +916,7 @@ def run_pipeline(project, chapters, job, *, encoder="h264_nvenc", gpu_ids=(0, 1)
     """Run canonical V7 Dual-T4 Policy B TTS and NVENC shot-encoding pipeline."""
     project = Path(project).resolve()
     config = read_json(project / "project.json")
-    workers = max(1, min(4, int(render_workers)))
+    workers = max(1, min(4, int(render_workers if render_workers is not None else 2)))
     eff_batch_size = int(default_cloud_batch_size(job))
     if job not in {"tts", "render", "produce"} or not chapters or eff_batch_size < 1:
         raise ValueError("Invalid worker job")

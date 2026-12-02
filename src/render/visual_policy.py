@@ -10,8 +10,9 @@ from src.core.schemas import PanelStatus, VoiceStrategy
 from src.core.visual_contract import Region, Shot, VisualPlan, VisualRole, ProductionMotion
 from src.core.storage import load_manifest, load_recap_script, calculate_sha256
 SCROLL_VIEWPORT_H_OVER_W = 1.3
+MAX_SCROLL_TRAVEL_FRAC = 0.40
 
-TALL_PANEL_THRESHOLD = 2.4
+TALL_PANEL_THRESHOLD = 1.8
 
 
 def _reject_incompatible_legacy_crop(metadata: dict | None) -> None:
@@ -269,7 +270,7 @@ def iter_segment_shots(chap_dir, manifest, script, target_width, target_height, 
                 disp_r = crop_h_px / crop_w_px
                 viewport_aspect = max(target_height / float(max(1, target_width)), SCROLL_VIEWPORT_H_OVER_W)
                 visible_h_px = min(crop_h_px, crop_w_px * viewport_aspect)
-                travel_frac = max(0.0, (crop_h_px - visible_h_px) / float(max(1, displayed.height)))
+                travel_frac = min(MAX_SCROLL_TRAVEL_FRAC, max(0.0, (crop_h_px - visible_h_px) / float(max(1, displayed.height))))
                 est_dur = float(segment.duration) / float(max(1, len(active_panels)))
                 if disp_r > SCROLL_VIEWPORT_H_OVER_W and travel_frac > 0.01 and tall_hint != "static":
                     req_rate = travel_frac / max(0.001, est_dur)

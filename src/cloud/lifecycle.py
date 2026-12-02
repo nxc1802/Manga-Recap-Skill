@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
 import uuid
 from dataclasses import dataclass
@@ -64,6 +65,7 @@ TERMINAL_LOCAL_STATES = {s.upper() for s in TERMINAL_REMOTE_FAILURE_STATES} | {
 }
 
 MAX_KAGGLE_GPU_SESSION_SEC = 32400  # 9h Kaggle interactive/batch GPU session ceiling
+DEFAULT_KAGGLE_QUEUE_TIMEOUT_SEC = float(os.environ.get("MANGA_RECAP_KAGGLE_QUEUE_TIMEOUT_SEC", "300.0"))
 
 
 def _utc_iso_now() -> str:
@@ -117,7 +119,7 @@ def estimate_workload_budgets(
     gpu: bool = True,
     max_session_sec: int = MAX_KAGGLE_GPU_SESSION_SEC,
     queue_notice_sec: float = 30.0,
-    queue_timeout_sec: Optional[float] = 60.0,
+    queue_timeout_sec: Optional[float] = DEFAULT_KAGGLE_QUEUE_TIMEOUT_SEC,
     dataset_transfer_timeout_sec: float = 600.0,
 ) -> WorkloadBudget:
     """Computes realistic separated timeouts from chapter/segment volume."""

@@ -30,7 +30,7 @@ def evidence(tmp_path):
     return tmp_path, manifest, script
 
 
-@pytest.mark.parametrize("ratio,tall", [(2.39, False), (2.4, False), (2.41, True), (1000, True)])
+@pytest.mark.parametrize("ratio,tall", [(1.79, False), (1.8, False), (1.81, True), (1000, True)])
 def test_frozen_tall_boundary_and_monotonic_decomposition(ratio, tall):
     assert is_tall_panel(100, ratio * 100) is tall
     boxes = decompose_tall_panel("p", 100, ratio * 100)

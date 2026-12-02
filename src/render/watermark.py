@@ -59,7 +59,8 @@ def resolve_channel_watermark(
                 q08 = (setup.get("answers") or {}).get("Q08") or {}
                 answer = q08.get("user_answer")
                 if isinstance(answer, dict):
-                    if answer.get("no_upload") is not True:
+                    alias = str(answer.get("watermark_alias") or "").strip()
+                    if not alias and answer.get("no_upload") is not True:
                         alias = str(answer.get("account") or "").strip()
                 elif isinstance(answer, str):
                     raw_answer = answer.strip()

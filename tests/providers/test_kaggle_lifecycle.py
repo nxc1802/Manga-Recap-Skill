@@ -61,7 +61,7 @@ def test_workload_budgets_scale_separately_and_cap_at_9h(unit_project):
     project, _ = unit_project
     single_budget = estimate_workload_budgets(project, ["1"], "produce", gpu=True)
     assert single_budget.queue_notice_sec == 30.0
-    assert single_budget.queue_timeout_sec == 60.0
+    assert single_budget.queue_timeout_sec == 300.0
     assert single_budget.execution_budget_sec == 1800
     assert single_budget.client_poll_timeout_sec == 2100
     assert single_budget.dataset_transfer_timeout_sec == 600.0

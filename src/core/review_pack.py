@@ -225,6 +225,10 @@ def generate_markdown_review_pack(data: Dict[str, Any], chap_dir: Path) -> str:
     lines.append(f"| **Reused Panels** | `{s['reused_panels_count']}` | Panels referenced in >1 segment |")
     lines.append(f"| **Needs Review Flags** | `{s['flagged_needs_review_count']}` | Ambiguous items tagged `[CAN_XAC_MINH]` |")
     lines.append(f"| **Video Output** | `{'Yes (' + str(len(data['video_files'])) + ' files)' if s['has_video'] else 'Not Rendered'}` | Rendered MP4 files |")
+    thumb_file = next((chap_dir / f"thumbnail{ext}" for ext in (".jpg", ".png", ".webp") if (chap_dir / f"thumbnail{ext}").is_file()), None)
+    s["has_thumbnail"] = thumb_file is not None
+    s["thumbnail_path"] = str(thumb_file.name) if thumb_file else None
+    lines.append(f"| **Thumbnail (Gate G6)** | `{s['thumbnail_path'] or 'Missing'}` | 16:9 chapter thumbnail |")
     lines.append("")
 
     lines.append("## 2. Human Reviewer Inspection Checklist")
@@ -235,6 +239,7 @@ def generate_markdown_review_pack(data: Dict[str, Any], chap_dir: Path) -> str:
     lines.append("3. [ ] **Voice Authenticity & Cadence**: Character voices, pronouns, and emotional expressions sound natural.")
     lines.append("4. [ ] **Visual Framing & Anti-Chat-Box**: Character faces/actions are centered without cutoffs; camera does NOT zoom into empty speech bubbles.")
     lines.append("5. [ ] **A/V Sync & Subtitle Legibility**: Narration aligns with on-screen panels, and subtitles are easy to read.")
+    lines.append("6. [ ] **Thumbnail & Logo (Gate G6)**: 16:9 `thumbnail.jpg` matches original character art and logo watermark is clearly visible.")
     lines.append("")
 
     lines.append("## 3. Visual Contact Sheets")

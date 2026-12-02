@@ -523,6 +523,25 @@ def validate_project_or_chapter(
                     else:
                         check(True, f"chapter_{chap_num}/script_pacing", "Script pacing is within budget")
 
+                bundled_segs = [s.seq_id for s in script_obj.segments if len(s.panel_ids) >= 3]
+                if bundled_segs:
+                    check(
+                        False,
+                        f"chapter_{chap_num}/script_1to1",
+                        f"Segments bundling >=3 panels (prefer 1:1 per active panel): {bundled_segs[:5]}",
+                        is_warning=True,
+                    )
+                if len(script_obj.segments) >= 6:
+                    norm_texts = [" ".join(s.narrator_text.casefold().split()) for s in script_obj.segments]
+                    dup_count = len(norm_texts) - len(set(norm_texts))
+                    if (dup_count / len(norm_texts)) > 0.15:
+                        check(
+                            False,
+                            f"chapter_{chap_num}/script_repetition",
+                            f"Duplicate narration exceeds 15% ({dup_count}/{len(norm_texts)} segments)",
+                            is_warning=True,
+                        )
+
             except (ValidationError, StorageCorruptError) as e:
                 check(False, f"chapter_{chap_num}/script.json", f"Invalid script.json schema: {e}")
 
@@ -1444,12 +1463,30 @@ def preview_chapter(
     validate_project_or_chapter(project_slug, chapter=str(chapter_num))
     named = extract_named_settings(setup)
     use_kaggle = str(named.get("compute", "local")).strip().lower() == "kaggle"
+    if use_kaggle:
+        from src.cloud.kaggle_service import KaggleCloudService
+
+        cloud_res = KaggleCloudService().dispatch_chapter_job(
+            project_slug,
+            str(chapter_num),
+            encoder_preference=encoder,
+            render_workers=render_workers,
+            wait=True,
+        )
+        return {
+            "project_slug": project_slug,
+            "chapter_number": str(chapter_num),
+            "compute": "kaggle",
+            "cloud": cloud_res,
+            "review_pack": cloud_res.get("review_pack") if isinstance(cloud_res, dict) else None,
+            "next_action": "review_approve_chapter_1",
+        }
     tts_res = synthesize_chapter_tts(
         project_slug,
         str(chapter_num),
         force=force,
         workers=tts_workers,
-        kaggle=use_kaggle,
+        kaggle=False,
     )
     render_res = render_chapter_workflow(
         project_slug,
@@ -1457,7 +1494,7 @@ def preview_chapter(
         quality="preview",
         encoder=encoder,
         workers=render_workers,
-        kaggle=use_kaggle,
+        kaggle=False,
     )
     return {
         "project_slug": project_slug,

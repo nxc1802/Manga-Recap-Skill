@@ -1,139 +1,95 @@
 ---
 name: manga-recap
 version: "7.1.0"
-description: Create Vietnamese manga recap scripts, narration, thumbnails, and videos from online chapters or local panel images.
+description: Tạo kịch bản recap truyện tranh tiếng Việt, lồng tiếng VieNeu-TTS, thumbnail 16:9 và video hoàn chỉnh từ link truyện online hoặc thư mục ảnh local.
 ---
 
-# Manga Recap (V7 Core-Only)
+# Manga Recap (V7.2 Tinh Gọn)
 
-The coding agent owns visual comprehension, panel classification (`active` / `context_only` / `skip`), structural repack & 4-sided crop decisions (`panel_plan.json`), OCR, character tracking, Vietnamese single-narrator scripting, framing cues, and 16:9 thumbnail artwork. Python owns deterministic ingestion, VCS panel segmentation, deterministic `repack`, VieNeu-TTS v3 Turbo synthesis, FFmpeg 16:9 `landscape_fit` rendering, Kaggle Dual-T4 Policy B orchestration, Hugging Face archival, and YouTube upload/verification. All series state lives under `data/projects/<slug>/`.
+**Coding Agent đảm nhận:** Đọc hiểu hình ảnh (`contact_sheets/` và `panels/`), phân loại `active` / `skip` + cắt mép/box thoại (crop 4 cạnh), OCR đa ngôn ngữ, theo dõi nhân vật (`characters.json`, `story_summary.md`), viết kịch bản `script.json` 1:1 cho từng panel `active`, chọn góc máy, và tạo thumbnail 16:9.  
+**Python CLI đảm nhận:** Crawl ảnh, cắt khung VCS + tạo Contact Sheet dọc (`400×640`), VieNeu-TTS v3 Turbo, render FFmpeg 16:9 `landscape_fit` (kèm logo watermark & phụ đề), điều phối Kaggle Dual-T4 Session Pool (`4 accounts × 2 sessions = 8 slots`), lưu trữ Hugging Face và upload/xác minh YouTube. Toàn bộ dữ liệu series nằm trong `data/projects/<slug>/`.
 
-## Core Boundaries
-
-- Out of scope: creative cloud LLMs/VLMs, cloud speech APIs, mock TTS in production, Kaggle Policy A/CPU/single-GPU fallbacks, portrait/blurred rendering modes, and external databases.
-- Always visually inspect `contact_sheets/` and full-resolution `panels/` before writing `script.json`.
-- Confirmed setup choices (`Q01–Q05, Q08–Q10`), narrator voice selection, and Chapter 1 human preview approval fail closed in runtime guards.
-- Invoke `manga-recap ... --json` so state, `next_action`, blockers, and errors use the unified JSON envelope.
-
----
-
-## Stage 1 · Series Setup (8 Confirmed Questions)
-
-Collect all **eight** explicit answers via the host's structured question tool (`answer_source: "user"`). Stop if incomplete:
-
-| ID | Key | Ask the User | Expected Payload |
-| --- | --- | --- | --- |
-| Q01 | `source` | Chapter/range and source URL or local image dir | `{"chapters": "...", "source": "<url or dir>"}` |
-| Q02 | `compute` | Compute backend (`local` or `kaggle` Dual-T4) | `"local"` or `"kaggle"` |
-| Q03 | `voice` | Single confirmed narrator preset from VieNeu catalog | Voice name (e.g. `"Ngọc Huyền"`) |
-| Q04 | `speed` | Reading speed multiplier (`0.5`–`2.0`) | Float (default `1.0`) |
-| Q05 | `subtitles` | Burn Vietnamese subtitles onto video frames? | `true` or `false` |
-| Q08 | `publish` | Local only, or confirmed YouTube channel + visibility | `{"no_upload": true}` or `{"account": "<alias>", "privacy": "private\|unlisted\|public"}` |
-| Q09 | `quality` | Canonical render target (`"preview"` 720p or `"final"` 1080p) | `"preview"` or `"final"` |
-| Q10 | `audio` | No BGM, or BGM file + `bgm_volume` + `voice_volume` | `{"none": true}` or `{"bgm_path": "...", "bgm_volume": 0.15, "voice_volume": 1.0}` |
-
-Persist confirmed setup & narrator voice:
-1. `manga-recap setup record --project <slug> --answers-json <path> --json`
-2. Write `data/projects/<slug>/voice_selection.json` (`approved_strategy: "single_narrator"`, `status: "approved"`). Optional audition clips: `.venv/bin/python scripts/devtools/tts_benchmark.py --json`.
-3. For Kaggle compute (`Q02 = "kaggle"`), keep custom `bgm_path` project-relative.
+## Nguyên Tắc Cốt Lõi
+- **Không dùng:** LLM/VLM đám mây sáng tạo nội dung, API giọng nói đám mây, mock TTS trong production, fallback CPU/single-GPU trên Kaggle, hoặc database ngoài.
+- **Luôn gọi** `manga-recap ... --json` để nhận trạng thái, `next_action` và lỗi có cấu trúc.
 
 ---
 
-## Stage 2 · Prepare Chapter 1 (`prepare`)
+## Stage 1 · Thiết Lập Series (5 Nhóm Câu Hỏi — Bắt Buộc Dùng `ask_question`)
+
+**BẮT BUỘC:** Phải gọi tool `ask_question` (KHÔNG hỏi bằng văn bản thuần) để lấy xác nhận của người dùng (`answer_source: "user"`), chỉ bỏ qua mục nào người dùng đã ghi rõ trong prompt:
+1. **Nguồn truyện & Dải chương (`Q01`):** Link truyện hoặc thư mục ảnh + dải chương (vd: `1-10`).
+2. **Giọng đọc & Tốc độ (`Q03`, `Q04`):** `options`: `["Ngọc Huyền (1.0x) (Recommended)", "Ngọc Huyền (1.1x)", "Giọng khác trong catalog"]`.
+3. **Phụ đề & Nhạc nền (`Q05`, `Q10`):** `options`: `["Có phụ đề + Không BGM (Recommended)", "Có phụ đề + Có BGM", "Không phụ đề + Không BGM"]`.
+4. **Chất lượng & Compute (`Q09`, `Q02`):** `options`: `["1080p Final + Kaggle Dual-T4 (Recommended)", "720p Preview + Kaggle Dual-T4", "1080p Final + Local", "720p Preview + Local"]`.
+5. **Xuất bản & Logo (`Q08`):** `options`: `["Upload YouTube (chọn kênh + chế độ)", "Không upload + Gắn logo mặc định", "Không upload + Không logo"]`.
+
+Lưu cấu hình (`setup record` + `voice_selection.json`), chỉ kiểm tra tồn tại file logo (`data/watermarks/<alias>.*`) và file BGM (nếu có).
+
+---
+
+## Stage 2 · Chuẩn Bị Chương 1 (`prepare` — Thuần Python)
 
 ```bash
 manga-recap prepare --project <slug> --chapter 1 --json
-manga-recap status --project <slug> --chapter 1 --json
 ```
-*(Granular repair tools: `crawl`, `segment`, `repack`, `panel-inspect`, `inspect`.)*
-
-Runs ingestion, VCS segmentation, and contact-sheet building. `prepare` never writes `panel_plan.json` or `script.json`. Confirm `status` reports `next_action: "author_script"`.
+Chạy thuần Python: `crawl` ảnh gốc → `segment` theo trục dọc VCS → tạo lưới ảnh dọc `contact_sheets/` (`400×640`, 12 ô/sheet). Không tốn token AI ở bước này.
 
 ---
 
-## Stage 3 · Author Chapter 1 (`script.json`)
+## Stage 3 · Viết Kịch Bản Chương 1 (`script.json` — Đọc 1 Lần Duy Nhất)
 
-Read `characters.json`, `story_summary.md`, `manifest.json`, and inspect `contact_sheets/` + high-res `panels/`:
-- Guides: [Vision & Framing](references/vision.md) · [Vietnamese Narration](references/narration.md) · [Characters & Continuity](references/characters.md) · [Script Template](templates/script.json.template)
-- Inspect in overlapping batches (5 panels, 2-panel overlap); set `"status": "needs_review"` + `[CAN_XAC_MINH: <reason>]` on ambiguous/cropped evidence.
-- **VLM Panel Classification & Crop (`panel_plan.json` + `repack`):** Author `chapters/<N>/panel_plan.json` classifying each panel (`active`, `context_only`, `skip`), structural ops (`keep`, `merge`, `split`, `split_at`, `drop`), and guarded 4-sided edge trims (`crop_edges_pct` `{0..40%}` per edge, or `display_crop`) on `active` panels, then run `manga-recap repack --project <slug> --chapter <N> --json` before writing `script.json`.
-- **Panel-by-panel (`1:1`) scripting:** Write one dedicated segment per `active` panel combining **Scene/Expression/Action description + Direct Vietnamese character dialogue** (weaving in any immediately adjacent `context_only` text bubbles). Never summarize or bundle 3+ active panels into one brief overview sentence.
-- Use `voice_strategy: "single_narrator"` and supported camera motions (`static`, `slow_pan_down`, `static_focus`) only.
-- Save atomically to `chapters/1/script.json`, update `characters.json` & `story_summary.md`, then validate:
+Đọc `characters.json`, `story_summary.md`, `manifest.json` và xem `contact_sheets/`:
+- Tài liệu hướng dẫn: [Thị giác & Thumbnail](references/vision.md) · [Kịch bản tiếng Việt](references/narration.md) · [Nhân vật & Mạch truyện](references/characters.md) · [Mẫu script.json](templates/script.json.template)
+- **Đọc 1 lần duy nhất:** Xem `contact_sheets/` theo từng cụm **2–3 sheet (`24–36` panels, gối đầu 1 panel)** để vừa phân loại `active`/`skip`, vừa chọn crop (cắt viền trắng + box thoại, tập trung vào nhân vật), vừa viết thẳng `script.json`.
+- **Chuẩn 1:1 từng panel `active`:** Mỗi panel `active` có 1 phân đoạn riêng gồm **Mô tả bối cảnh/biểu cảm/hành động + Lồng thoại trực tiếp của nhân vật** (không gom/tóm tắt sơ lược nhiều panel).
+- Chỉ dùng `voice_strategy: "single_narrator"` và `camera_motion` thuộc `static`, `slow_pan_down`, `static_focus`.
+- Lưu `chapters/1/script.json`, cập nhật `characters.json` & `story_summary.md`, rồi kiểm tra:
   ```bash
-  manga-recap validate --project <slug> --chapter 1 --pacing --json
+  manga-recap validate --project <slug> --chapter 1 --json
   ```
 
 ---
 
-## Stage 4 · Preview Chapter 1 (`preview`)
+## Stage 4 · Preview Chương 1 (`preview`)
 
 ```bash
 manga-recap preview --project <slug> --chapter 1 --json
 ```
-
-Automatically routes to Local or Kaggle Dual-T4 according to confirmed `Q02` setup (`preview.mp4`, `preview.srt`, `review_pack.md`, `review_pack.json`).
-
----
-
-## Stage 5 · Human Approval Gate (`approve`)
-
-Pause and present `chapters/1/video/preview.mp4`, `chapters/1/subtitles/preview.srt`, `review_pack.md`, and `review_pack.json` (plus any `[CAN_XAC_MINH: ...]` flags) to the human reviewer. Once approved, bind the exact `config_fingerprint` and `artifact_hash` from `review_pack.json`:
-
-```bash
-manga-recap approve --project <slug> \
-  --reviewer "<user>" \
-  --config-fingerprint "<sha256>" \
-  --artifact-hash "<sha256>" \
-  --json
-```
+Render `chapters/1/video/preview.mp4` (đã gắn Logo Watermark + Phụ đề + BGM nếu bật). Nếu `Q08` có upload YouTube, Agent tạo `chapters/1/thumbnail.jpg` (16:9, đính kèm ảnh panel gốc trong `panels/` làm reference).
 
 ---
 
-## Stage 6 · Prepare & Author Remaining Chapters
+## Stage 5 · Cổng Duyệt Chương 1 (`approve`)
 
-Repeat **Stage 2 (`prepare`)** and **Stage 3 (`script.json` + `validate --pacing`)** for every remaining chapter in the confirmed `Q01` range, keeping `characters.json` and `story_summary.md` updated continuously across chapters:
-
-```bash
-manga-recap prepare --project <slug> --chapter <N> --json
-manga-recap validate --project <slug> --chapter <N> --pacing --json
-```
+Dừng lại và gửi trực tiếp `chapters/1/video/preview.mp4` và `chapters/1/thumbnail.jpg` cho người dùng duyệt. Sau khi người dùng đồng ý, chạy `approve` để chốt Chương 1.
 
 ---
 
-## Stage 7 · Full Production & Compile (`produce`)
+## Stage 6 · Chuẩn Bị & Viết Các Chương Còn Lại (Batch 5 Chương + Pipelining)
+
+Với dải `> 5` chương, chia thành từng **batch 5 chương/subagent** chạy nối tiếp:
+- Mỗi subagent chỉ đọc `characters.json` và `story_summary.md` từ batch trước (không đọc lại `script.json` cũ) → chạy `prepare` → đọc `contact_sheets/` 1 lần → viết `script.json` 1:1 → `validate` → cập nhật `characters.json` & `story_summary.md` rồi kết thúc.
+- Ngay khi Batch `k` validate xong, đẩy ngay lên **Kaggle Session Pool** (`4 accounts × 2 sessions = 8 slots`) trong lúc subagent tiếp theo viết Batch `k+1`.
+
+---
+
+## Stage 7 · Render Toàn Bộ & Ghép Video (`produce --compile`)
 
 ```bash
 manga-recap produce --project <slug> --chapters <range> --compile --json
-manga-recap status --project <slug> --json
 ```
-*(Granular tools: `tts`, `visual-plan`, `render`, `compile`, `cloud run|produce-series|pull|reconcile|accounts|info`.)*
-
-- Chapter 1 promotes exact `preview.mp4` bytes to `final.mp4` at the confirmed `Q09` target; changing setup/script invalidates approval and requires re-review.
-- Kaggle runs execute canonical **Dual-T4 Policy B** (`h264_nvenc`, produce `batch_size=16`, standalone TTS `batch_size=32`) via the automatic Chunk Planner. If a kernel stays `QUEUED` past `60s`, it automatically rotates to the next configured Kaggle account and stops if all accounts remain queued.
-- Sync completed remote jobs via `cloud pull`, or refresh remote status via `cloud reconcile` after cancelling in Kaggle UI.
+- Chương 1 promote thẳng `preview.mp4` thành `final.mp4`.
+- Các chương `2..N` chạy song song trên Kaggle Dual-T4 Policy B (`queue_timeout = 300s`, `_AsyncChapterFinalizer(max_workers=2)`), tự tải `final.mp4` và ghép thành `output/<slug>/<slug>_full_recap.mp4`.
 
 ---
 
-## Stage 8 · Package & Release (`publish`)
+## Stage 8 · Xuất Bản & Lưu Trữ (`publish` + Hỏi Duyệt Archive/Clean)
 
-1. **Thumbnail:** Save clean 16:9 `chapters/<N>/thumbnail.jpg` (or `output/<slug>/feature_thumbnail.jpg`).
-2. **Metadata & Channel Gate:** Generate SEO metadata (`manga-recap publish -p <slug> -c <N-or-feature> --action metadata --json`), inspect configured channels (`manga-recap youtube accounts --json`), and reconfirm exact `--account` and `--privacy` with the user.
-3. **Upload & Live Verification (canonical paths only, after explicit user authorization):**
+1. **YouTube:** Tạo SEO metadata (`manga-recap publish -p <slug> -c <N-or-feature> --action metadata --json`), upload và xác minh (`--action verify`).
+2. **Archive & Clean (Hỏi User Approve):** Sau khi xong Stage 7/8, **chủ động gọi `ask_question`** để hỏi người dùng (`options`: `["Archive lên Hugging Face & xóa raw (Recommended)", "Chỉ Archive lên Hugging Face", "Không làm gì cả"]`):
    ```bash
-   manga-recap publish --project <slug> --chapter <N-or-feature> --account <alias> --privacy <vis> --json
-   manga-recap publish --project <slug> --chapter <N-or-feature> --action verify --account <alias> --json
+   manga-recap archive push --project <slug> --json
+   manga-recap archive verify --project <slug> --json
+   manga-recap clean --project <slug> --no-dry-run --confirm-project <slug> --purge-raw --json
    ```
-
----
-
-## Optional Maintenance · Private Archive & Explicit Cleanup
-
-Run only when explicitly authorized by the user:
-```bash
-manga-recap archive push --project <slug> --json
-manga-recap archive verify --project <slug> --json
-manga-recap clean --project <slug> --dry-run --json
-```
-- Deletion requires explicit `--no-dry-run --confirm-project <slug>`, and `--purge-raw` fails closed until `archive_receipt.json` is `verified`.
-- Standalone archive restore utility (outside production runtime): `.venv/bin/python scripts/restore_archive.py -p <slug> --target-dir <empty-dir> --json`.

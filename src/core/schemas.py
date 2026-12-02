@@ -283,6 +283,7 @@ class RenderSettings(BaseModel):
     crf: int = Field(default=20, ge=0, le=51)
     preset: str = "medium"
     burn_subtitles: bool = False
+    watermark_alias: Optional[str] = None
     video_mode: str = VideoMode.LANDSCAPE_FIT.value
     render_pan_mode: str = "static"
     subtitle: SubtitleSettings = Field(default_factory=SubtitleSettings)

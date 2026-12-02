@@ -186,6 +186,15 @@ def _apply_answers(config, setup):
     render.burn_subtitles = _normalize_bool(values["Q05"])
     render.video_mode = "landscape_fit"
     render.render_pan_mode = "animation"
+    q08 = values["Q08"]
+    if isinstance(q08, dict):
+        wm_alias = q08.get("watermark_alias") or (None if q08.get("no_upload") else q08.get("account"))
+        if isinstance(wm_alias, str) and wm_alias.strip():
+            from src.render.watermark import resolve_channel_watermark
+            if resolve_channel_watermark(channel_alias=wm_alias.strip()) is None and q08.get("watermark_alias"):
+                raise DomainValidationError(f"Watermark logo not found for alias '{wm_alias.strip()}' in data/watermarks/")
+            if hasattr(render, "watermark_alias"):
+                render.watermark_alias = wm_alias.strip()
     if _choice(values["Q09"], {"final", "1080p", "final 1080p"}):
         render.target_width, render.target_height = 1920, 1080
     else:
