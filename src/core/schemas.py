@@ -285,7 +285,7 @@ class RenderSettings(BaseModel):
     burn_subtitles: bool = False
     watermark_alias: Optional[str] = None
     video_mode: str = VideoMode.LANDSCAPE_FIT.value
-    render_pan_mode: str = "static"
+    render_pan_mode: str = "animation"
     subtitle: SubtitleSettings = Field(default_factory=SubtitleSettings)
 
     @field_validator("video_mode")

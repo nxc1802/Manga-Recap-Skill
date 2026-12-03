@@ -38,6 +38,7 @@ from src.core.panel_repack import (
     PanelPlan,
     apply_panel_plan,
     inspect_panels_with_candidates,
+    summarize_panel_aspect_review,
 )
 from src.core.project import (
     format_chapter_filename,
@@ -936,6 +937,7 @@ def segment_chapter_assets(
             chap_data = read_json(chap_json_path)
             if chap_data.get("stages", {}).get("segment", {}).get("status") == CheckpointStatus.COMPLETED.value:
                 manifest = PanelManifest.model_validate(read_json(manifest_path))
+                aspect_review = summarize_panel_aspect_review(manifest.panels)
                 return {
                     "project_slug": project_slug,
                     "chapter_number": str(chapter_num),
@@ -943,6 +945,7 @@ def segment_chapter_assets(
                     "total_panels": manifest.total_panels,
                     "total_contact_sheets": len(manifest.contact_sheets),
                     "manifest_path": str(manifest_path.relative_to(chap_dir)),
+                    "aspect_review": aspect_review,
                     "status": "completed",
                     "cached": True,
                 }
@@ -1029,11 +1032,13 @@ def segment_chapter_assets(
             contact_sheets=contact_sheets,
         )
         atomic_write_json(manifest_path, manifest)
+        aspect_review = summarize_panel_aspect_review(panels)
+        atomic_write_json(chap_dir / "aspect_review.json", aspect_review)
 
         artifacts = (
             [p.relative_path for p in panels]
             + [s.relative_path for s in contact_sheets]
-            + ["manifest.json"]
+            + ["manifest.json", "aspect_review.json"]
         )
         update_checkpoint(chap_dir, StageType.SEGMENT, CheckpointStatus.COMPLETED, artifacts=artifacts)
 
@@ -1044,6 +1049,7 @@ def segment_chapter_assets(
             "total_panels": len(panels),
             "total_contact_sheets": len(contact_sheets),
             "manifest_path": str(manifest_path.relative_to(chap_dir)),
+            "aspect_review": aspect_review,
             "status": "completed",
         }
     except Exception as e:

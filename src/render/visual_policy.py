@@ -7,9 +7,22 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from src.core.schemas import PanelStatus, VoiceStrategy
-from src.core.visual_contract import Region, Shot, VisualPlan, VisualRole, ProductionMotion
+from src.core.visual_contract import (
+    ASPECT_CONTEXT_ONLY_MAX,
+    ASPECT_FOCUS_MAX,
+    ASPECT_REVIEW_MIN,
+    ASPECT_SCROLL_MAX,
+    AspectTier,
+    MotionEasing,
+    ProductionMotion,
+    Region,
+    Shot,
+    VisualPlan,
+    VisualRole,
+    classify_panel_aspect,
+)
 from src.core.storage import load_manifest, load_recap_script, calculate_sha256
-SCROLL_VIEWPORT_H_OVER_W = 1.3
+SCROLL_VIEWPORT_H_OVER_W = ASPECT_FOCUS_MAX
 MAX_SCROLL_TRAVEL_FRAC = 0.40
 
 TALL_PANEL_THRESHOLD = 1.8
@@ -57,6 +70,193 @@ def _map_subbox_into_region(parent: Region, child: Region) -> Region:
         x_max=round(min(1.0, parent.x_min + child.x_max * w), 6),
         y_max=round(min(1.0, parent.y_min + child.y_max * h), 6),
     )
+
+
+def detect_uniform_border_trim(
+    img_path_or_image,
+    tolerance: float = 12.0,
+    max_trim_frac: float = 0.08,
+) -> Region:
+    """Detect uniform white/black borders around a panel without touching disk files."""
+    if isinstance(img_path_or_image, Image.Image):
+        gray = np.asarray(img_path_or_image.convert("L"), dtype=np.float32)
+    else:
+        with Image.open(img_path_or_image) as im:
+            gray = np.asarray(im.convert("L"), dtype=np.float32)
+    h, w = gray.shape
+    if h < 20 or w < 20:
+        return Region()
+
+    max_dx = max(1, int(w * max_trim_frac))
+    max_dy = max(1, int(h * max_trim_frac))
+
+    row_std = np.std(gray, axis=1)
+    col_std = np.std(gray, axis=0)
+
+    top = 0
+    while top < max_dy and row_std[top] <= tolerance:
+        top += 1
+    bottom = h
+    while (h - bottom) < max_dy and row_std[bottom - 1] <= tolerance:
+        bottom -= 1
+    left = 0
+    while left < max_dx and col_std[left] <= tolerance:
+        left += 1
+    right = w
+    while (w - right) < max_dx and col_std[right - 1] <= tolerance:
+        right -= 1
+
+    if left >= right or top >= bottom:
+        return Region()
+    if left == 0 and top == 0 and right == w and bottom == h:
+        return Region()
+    return Region(
+        x_min=round(left / float(w), 4),
+        y_min=round(top / float(h), 4),
+        x_max=round(right / float(w), 4),
+        y_max=round(bottom / float(h), 4),
+    )
+
+
+def detect_salient_focus_center(
+    img_path_or_image,
+    bounds: Region | None = None,
+) -> tuple[float, float]:
+    """Estimate salient focus center (fx, fy) in normalized [0, 1] coordinates via edge energy."""
+    bounds = bounds or Region()
+    if isinstance(img_path_or_image, Image.Image):
+        gray = np.asarray(img_path_or_image.convert("L"), dtype=np.float32)
+    else:
+        with Image.open(img_path_or_image) as im:
+            gray = np.asarray(im.convert("L"), dtype=np.float32)
+    h, w = gray.shape
+    x0 = max(0, min(w - 1, int(round(bounds.x_min * w))))
+    y0 = max(0, min(h - 1, int(round(bounds.y_min * h))))
+    x1 = max(x0 + 1, min(w, int(round(bounds.x_max * w))))
+    y1 = max(y0 + 1, min(h, int(round(bounds.y_max * h))))
+    sub = gray[y0:y1, x0:x1]
+    if sub.shape[0] < 4 or sub.shape[1] < 4:
+        return (round((bounds.x_min + bounds.x_max) / 2.0, 4), round((bounds.y_min + bounds.y_max) / 2.0, 4))
+
+    gx = np.abs(np.diff(sub, axis=1, prepend=sub[:, :1]))
+    gy = np.abs(np.diff(sub, axis=0, prepend=sub[:1, :]))
+    energy = gx + gy
+    total = float(np.sum(energy))
+    if total <= 1e-6:
+        return (round((bounds.x_min + bounds.x_max) / 2.0, 4), round((bounds.y_min + bounds.y_max) / 2.0, 4))
+
+    ys, xs = np.indices(energy.shape, dtype=np.float32)
+    cx_local = float(np.sum(xs * energy) / total) / float(max(1, sub.shape[1] - 1))
+    cy_local = float(np.sum(ys * energy) / total) / float(max(1, sub.shape[0] - 1))
+    fx = bounds.x_min + cx_local * (bounds.x_max - bounds.x_min)
+    fy = bounds.y_min + cy_local * (bounds.y_max - bounds.y_min)
+    return (round(max(bounds.x_min, min(bounds.x_max, fx)), 4), round(max(bounds.y_min, min(bounds.y_max, fy)), 4))
+
+
+def _build_focus_micro_motion_boxes(
+    bounds: Region,
+    focus_center: tuple[float, float],
+    zoom_factor: float = 1.08,
+) -> tuple[Region, Region]:
+    """Create (start_box, end_box) for subtle zoom-in toward focus_center inside bounds."""
+    bw = bounds.x_max - bounds.x_min
+    bh = bounds.y_max - bounds.y_min
+    inv = 1.0 / max(1.01, float(zoom_factor))
+    ew = bw * inv
+    eh = bh * inv
+    fx = max(bounds.x_min, min(bounds.x_max, float(focus_center[0])))
+    fy = max(bounds.y_min, min(bounds.y_max, float(focus_center[1])))
+    x0 = max(bounds.x_min, min(bounds.x_max - ew, fx - ew / 2.0))
+    y0 = max(bounds.y_min, min(bounds.y_max - eh, fy - eh / 2.0))
+    end_box = Region(
+        x_min=round(x0, 6),
+        y_min=round(y0, 6),
+        x_max=round(min(bounds.x_max, x0 + ew), 6),
+        y_max=round(min(bounds.y_max, y0 + eh), 6),
+    )
+    return bounds, end_box
+
+
+def _build_single_focus_clamp_box(
+    width: int,
+    height: int,
+    bounds: Region,
+    focus_center: tuple[float, float],
+    max_h_over_w: float = ASPECT_FOCUS_MAX,
+) -> Region:
+    """Clamp tall panel viewport height <= max_h_over_w * bounds_width around focus_center."""
+    bw_px = max(1.0, (bounds.x_max - bounds.x_min) * float(width))
+    bh_px = max(1.0, (bounds.y_max - bounds.y_min) * float(height))
+    max_h_px = bw_px * float(max_h_over_w)
+    if bh_px <= max_h_px:
+        return bounds
+    target_frac_h = max_h_px / float(max(1, height))
+    fy = max(bounds.y_min, min(bounds.y_max, float(focus_center[1])))
+    y0 = max(bounds.y_min, min(bounds.y_max - target_frac_h, fy - target_frac_h / 2.0))
+    return Region(
+        x_min=bounds.x_min,
+        y_min=round(y0, 6),
+        x_max=bounds.x_max,
+        y_max=round(min(bounds.y_max, y0 + target_frac_h), 6),
+    )
+
+
+def _build_scroll_keyframe_boxes(
+    width: int,
+    height: int,
+    bounds: Region,
+    target_width: int,
+    target_height: int,
+    travel_frac: float,
+) -> tuple[Region, Region]:
+    """Compute top-to-bottom viewport (start_box, end_box) for slow_pan_down inside bounds."""
+    crop_w_px = max(1.0, (bounds.x_max - bounds.x_min) * float(width))
+    crop_h_px = max(1.0, (bounds.y_max - bounds.y_min) * float(height))
+    viewport_aspect = max(target_height / float(max(1, target_width)), SCROLL_VIEWPORT_H_OVER_W)
+    vis_h_px = min(crop_h_px, crop_w_px * viewport_aspect)
+    vis_h_frac = min(bounds.y_max - bounds.y_min, vis_h_px / float(max(1, height)))
+    start_box = Region(
+        x_min=bounds.x_min,
+        y_min=bounds.y_min,
+        x_max=bounds.x_max,
+        y_max=round(min(bounds.y_max, bounds.y_min + vis_h_frac), 6),
+    )
+    end_y0 = min(bounds.y_max - vis_h_frac, bounds.y_min + max(0.0, travel_frac))
+    end_box = Region(
+        x_min=bounds.x_min,
+        y_min=round(max(bounds.y_min, end_y0), 6),
+        x_max=bounds.x_max,
+        y_max=round(min(bounds.y_max, end_y0 + vis_h_frac), 6),
+    )
+    return start_box, end_box
+
+
+def _allocate_weighted_durations(
+    total_duration: float,
+    weights: list[float],
+    fps: int = 30,
+) -> list[float]:
+    """Allocate total_duration across shots by visual weight while keeping exact sum."""
+    n = len(weights)
+    if n == 0:
+        return []
+    if n == 1:
+        return [float(total_duration)]
+    safe_weights = [max(0.1, float(w)) for w in weights]
+    min_dur = max(2.0 / float(max(1, fps)), min(1.2, float(total_duration) / float(n) * 0.6))
+    if min_dur * n >= total_duration:
+        equal = float(total_duration) / float(n)
+        durs = [equal] * n
+        durs[-1] += float(total_duration) - sum(durs)
+        return durs
+
+    rem = float(total_duration) - min_dur * n
+    w_sum = sum(safe_weights)
+    durs = [min_dur + rem * (w / w_sum) for w in safe_weights]
+    diff = float(total_duration) - sum(durs)
+    max_idx = max(range(n), key=lambda i: durs[i])
+    durs[max_idx] += diff
+    return durs
 
 
 def compute_adaptive_display_box(width: int, height: int, metadata: dict | None = None) -> Region:
@@ -256,32 +456,118 @@ def iter_segment_shots(chap_dir, manifest, script, target_width, target_height, 
             decision_valid = metadata.get("decision_valid", True)
             uncertain = metadata.get("text_detection_uncertain", True) or (not decision_valid) or bool(avoid and not focus)
             tall_hint = metadata.get("tall_motion_hint")
+            tall_resolution = metadata.get("tall_resolution")
             custom_scroll_rate = None
             travel_frac_for_scroll = None
+            shot_specs: list[dict] = []
             if uncertain:
                 boxes, used_motion = [Region()], ProductionMotion.STATIC
+                shot_specs = [{"source_box": Region(), "start_box": None, "end_box": None, "motion_type": used_motion}]
             elif avoid:
                 safe = [f for f in focus if not any(_intersects(f, a) for a in avoid)]
-                boxes, used_motion = (safe[:1], ProductionMotion.STATIC_FOCUS) if safe else ([Region()], ProductionMotion.STATIC)
-            elif motion_enabled is True:
-                display_box = compute_adaptive_display_box(displayed.width, displayed.height, metadata)
-                crop_w_px = max(1.0, (display_box.x_max - display_box.x_min) * float(displayed.width))
-                crop_h_px = max(1.0, (display_box.y_max - display_box.y_min) * float(displayed.height))
-                disp_r = crop_h_px / crop_w_px
-                viewport_aspect = max(target_height / float(max(1, target_width)), SCROLL_VIEWPORT_H_OVER_W)
-                visible_h_px = min(crop_h_px, crop_w_px * viewport_aspect)
-                travel_frac = min(MAX_SCROLL_TRAVEL_FRAC, max(0.0, (crop_h_px - visible_h_px) / float(max(1, displayed.height))))
-                est_dur = float(segment.duration) / float(max(1, len(active_panels)))
-                if disp_r > SCROLL_VIEWPORT_H_OVER_W and travel_frac > 0.01 and tall_hint != "static":
-                    req_rate = travel_frac / max(0.001, est_dur)
-                    boxes, used_motion = [display_box], ProductionMotion.SLOW_PAN_DOWN
-                    custom_scroll_rate = min(0.12, max(0.005, round(req_rate, 6)))
-                    travel_frac_for_scroll = travel_frac
+                if safe:
+                    boxes, used_motion = safe[:1], ProductionMotion.STATIC_FOCUS
+                    shot_specs = [{"source_box": safe[0], "start_box": None, "end_box": None, "motion_type": used_motion}]
                 else:
-                    boxes, used_motion = [display_box], ProductionMotion.STATIC
+                    boxes, used_motion = [Region()], ProductionMotion.STATIC
+                    shot_specs = [{"source_box": Region(), "start_box": None, "end_box": None, "motion_type": used_motion}]
+            elif motion_enabled is True:
+                explicit_display = resolve_accepted_display_box(displayed.width, displayed.height, metadata)
+                panel_file = Path(chap_dir) / displayed.relative_path
+                if not panel_file.is_file():
+                    panel_file = None
+                if explicit_display != Region():
+                    safe_bounds = explicit_display
+                else:
+                    safe_bounds = detect_uniform_border_trim(panel_file) if panel_file is not None else Region()
+
+                aspect_info = classify_panel_aspect(displayed.width, displayed.height, safe_bounds)
+                tier = aspect_info["tier"]
+
+                if tier == AspectTier.CONTEXT_ONLY_CANDIDATE.value or tall_hint == "static" or tall_resolution == "static":
+                    shot_specs = [{
+                        "source_box": safe_bounds,
+                        "start_box": safe_bounds,
+                        "end_box": safe_bounds,
+                        "motion_type": ProductionMotion.STATIC,
+                        "weight": 0.8,
+                    }]
+                elif tier == AspectTier.FOCUS.value:
+                    if focus:
+                        fc = ((focus[0].x_min + focus[0].x_max) / 2.0, (focus[0].y_min + focus[0].y_max) / 2.0)
+                    elif panel_file is not None:
+                        fc = detect_salient_focus_center(panel_file, safe_bounds)
+                    else:
+                        fc = ((safe_bounds.x_min + safe_bounds.x_max) / 2.0, (safe_bounds.y_min + safe_bounds.y_max) / 2.0)
+                    s_box, e_box = _build_focus_micro_motion_boxes(safe_bounds, fc, zoom_factor=1.08)
+                    shot_specs = [{
+                        "source_box": safe_bounds,
+                        "start_box": s_box,
+                        "end_box": e_box,
+                        "motion_type": ProductionMotion.STATIC_FOCUS,
+                        "weight": 1.0,
+                    }]
+                elif tier == AspectTier.REVIEW_TALL.value and len(focus) >= 2:
+                    ordered_focus = sorted(focus, key=lambda r: (r.y_min, r.y_max))
+                    for f_reg in ordered_focus:
+                        fc = ((f_reg.x_min + f_reg.x_max) / 2.0, (f_reg.y_min + f_reg.y_max) / 2.0)
+                        clamped = _build_single_focus_clamp_box(displayed.width, displayed.height, safe_bounds, fc)
+                        s_box, e_box = _build_focus_micro_motion_boxes(clamped, fc, zoom_factor=1.05)
+                        shot_specs.append({
+                            "source_box": clamped,
+                            "start_box": s_box,
+                            "end_box": e_box,
+                            "motion_type": ProductionMotion.STATIC_FOCUS,
+                            "weight": 1.0,
+                        })
+                elif tier == AspectTier.REVIEW_TALL.value and (tall_resolution == "single_focus_clamp" or len(focus) == 1):
+                    if focus:
+                        fc = ((focus[0].x_min + focus[0].x_max) / 2.0, (focus[0].y_min + focus[0].y_max) / 2.0)
+                    elif panel_file is not None:
+                        fc = detect_salient_focus_center(panel_file, safe_bounds)
+                    else:
+                        fc = ((safe_bounds.x_min + safe_bounds.x_max) / 2.0, (safe_bounds.y_min + safe_bounds.y_max) / 2.0)
+                    clamped = _build_single_focus_clamp_box(displayed.width, displayed.height, safe_bounds, fc)
+                    s_box, e_box = _build_focus_micro_motion_boxes(clamped, fc, zoom_factor=1.05)
+                    shot_specs = [{
+                        "source_box": clamped,
+                        "start_box": s_box,
+                        "end_box": e_box,
+                        "motion_type": ProductionMotion.STATIC_FOCUS,
+                        "weight": 1.1,
+                    }]
+                else:
+                    crop_w_px = max(1.0, (safe_bounds.x_max - safe_bounds.x_min) * float(displayed.width))
+                    crop_h_px = max(1.0, (safe_bounds.y_max - safe_bounds.y_min) * float(displayed.height))
+                    viewport_aspect = max(target_height / float(max(1, target_width)), SCROLL_VIEWPORT_H_OVER_W)
+                    visible_h_px = min(crop_h_px, crop_w_px * viewport_aspect)
+                    travel_frac = min(MAX_SCROLL_TRAVEL_FRAC, max(0.0, (crop_h_px - visible_h_px) / float(max(1, displayed.height))))
+                    est_dur = float(segment.duration) / float(max(1, len(active_panels)))
+                    if travel_frac > 0.01:
+                        req_rate = travel_frac / max(0.001, est_dur)
+                        s_box, e_box = _build_scroll_keyframe_boxes(
+                            displayed.width, displayed.height, safe_bounds, target_width, target_height, travel_frac
+                        )
+                        shot_specs = [{
+                            "source_box": safe_bounds,
+                            "start_box": s_box,
+                            "end_box": e_box,
+                            "motion_type": ProductionMotion.SLOW_PAN_DOWN,
+                            "scroll_fraction_per_second": min(0.12, max(0.005, round(req_rate, 6))),
+                            "_travel_frac": travel_frac,
+                            "weight": 1.35,
+                        }]
+                    else:
+                        shot_specs = [{
+                            "source_box": safe_bounds,
+                            "start_box": safe_bounds,
+                            "end_box": safe_bounds,
+                            "motion_type": ProductionMotion.STATIC,
+                            "weight": 1.0,
+                        }]
             elif segment.focus_box is not None:
                 box = Region.model_validate(segment.focus_box.model_dump())
-                boxes, used_motion = [box], motion
+                shot_specs = [{"source_box": box, "start_box": None, "end_box": None, "motion_type": motion}]
             else:
                 display_box = resolve_accepted_display_box(displayed.width, displayed.height, metadata)
                 eff_w = max(1, round((display_box.x_max - display_box.x_min) * float(displayed.width)))
@@ -293,34 +579,63 @@ def iter_segment_shots(chap_dir, manifest, script, target_width, target_height, 
                         if display_box == Region()
                         else [_map_subbox_into_region(display_box, t) for t in sub_tiles]
                     )
-                    used_motion = ProductionMotion.STATIC
+                    shot_specs = [{"source_box": b, "start_box": None, "end_box": None, "motion_type": ProductionMotion.STATIC} for b in boxes]
                 elif metadata.get("display_crop") is not None and crop_safe:
-                    boxes, used_motion = [display_box], motion
+                    shot_specs = [{"source_box": display_box, "start_box": None, "end_box": None, "motion_type": motion}]
                 else:
-                    boxes, used_motion = [Region()], motion
-            for box in boxes:
-                scroll_val = (
-                    custom_scroll_rate
-                    if (used_motion == ProductionMotion.SLOW_PAN_DOWN and custom_scroll_rate is not None)
-                    else (0.12 if used_motion == ProductionMotion.SLOW_PAN_DOWN else 0)
-                )
+                    shot_specs = [{"source_box": Region(), "start_box": None, "end_box": None, "motion_type": motion}]
+
+            for spec in shot_specs:
+                used_motion = spec["motion_type"]
+                scroll_val = spec.get("scroll_fraction_per_second")
+                if scroll_val is None:
+                    scroll_val = 0.12 if used_motion == ProductionMotion.SLOW_PAN_DOWN else 0.0
                 candidates.append(dict(
                     source_panel_id=displayed.panel_id,
                     substitute_panel_id=None,
-                    source_box=box, focus_regions=focus, avoid_regions=avoid,
+                    source_box=spec["source_box"],
+                    start_box=spec.get("start_box"),
+                    end_box=spec.get("end_box"),
+                    easing=MotionEasing.EASE_IN_OUT,
+                    focus_regions=focus, avoid_regions=avoid,
                     visual_role=VisualRole.SHOW,
                     visual_omit_reason=None, substitution_reason=None,
                     motion_type=used_motion,
                     scroll_fraction_per_second=scroll_val,
-                    _travel_frac=travel_frac_for_scroll,
+                    _travel_frac=spec.get("_travel_frac"),
+                    _weight=spec.get("weight", 1.0),
                 ))
-        duration = segment.duration / len(candidates)
-        for item in candidates:
+
+        if motion_enabled is True:
+            durations = _allocate_weighted_durations(segment.duration, [c.pop("_weight", 1.0) for c in candidates])
+        else:
+            for c in candidates:
+                c.pop("_weight", None)
+            durations = [segment.duration / len(candidates)] * len(candidates)
+
+        for item, duration in zip(candidates, durations):
             travel_frac = item.pop("_travel_frac", None)
             if travel_frac is not None and item["motion_type"] == ProductionMotion.SLOW_PAN_DOWN:
                 item["scroll_fraction_per_second"] = min(0.12, max(0.005, round(travel_frac / max(0.001, duration), 6)))
-            shots.append(Shot(shot_id=f"shot_{len(shots)+1:05d}", segment_id=segment.seq_id,
-                              duration_sec=duration, **item))
+            prev_shot = shots[-1] if shots else None
+            if (
+                motion_enabled is True
+                and prev_shot is not None
+                and prev_shot.source_panel_id != item["source_panel_id"]
+            ):
+                trans_in = "crossfade"
+                trans_dur = round(min(0.18, 0.25 * min(prev_shot.duration_sec, duration)), 4)
+            else:
+                trans_in = "cut"
+                trans_dur = 0.0
+            shots.append(Shot(
+                shot_id=f"shot_{len(shots)+1:05d}",
+                segment_id=segment.seq_id,
+                duration_sec=duration,
+                transition_in=trans_in,
+                transition_duration_sec=trans_dur,
+                **item,
+            ))
         yield shots[first_shot:]
 
 
@@ -338,7 +653,8 @@ def generate_visual_plan(chap_dir, manifest=None, script=None, target_width=1920
 
 def assemble_visual_plan(manifest, script, shots, target_width, target_height, fps, motion_enabled):
     inputs = dict(script=script.model_dump(mode="json"), manifest=manifest.model_dump(mode="json"),
-                  width=target_width, height=target_height, fps=fps, motion_enabled=motion_enabled)
+                  width=target_width, height=target_height, fps=fps, motion_enabled=motion_enabled,
+                  policy_version="v7.3_unified_camera")
     input_fingerprint = hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
     return VisualPlan(chapter_number=manifest.chapter_number, input_fingerprint=input_fingerprint, motion_enabled=motion_enabled, shots=shots,
                       fps=fps, target_width=target_width, target_height=target_height,

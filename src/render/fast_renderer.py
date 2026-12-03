@@ -17,7 +17,15 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from src.core.logger import logger
 from src.core.schemas import PanelManifest
 from src.core.utils import DependencyNotFoundError, assert_file_nonempty
-from src.core.visual_contract import ProductionMotion, Region, Shot, VisualPlan
+from src.core.visual_contract import (
+    MotionEasing,
+    ProductionMotion,
+    Region,
+    Shot,
+    VisualPlan,
+    apply_easing,
+    interpolate_region,
+)
 from src.media.ffmpeg import run_ffmpeg
 from src.production.hardware import (
     get_encoder_codec_args,
@@ -61,14 +69,33 @@ def render_frame(image: Image.Image, shot, plan: VisualPlan, elapsed: float) -> 
         raise ValueError("Frame time outside shot")
     image = image.convert("RGB")
     width, height = image.size
-    box = shot.source_box
-    left, top, right, bottom = box.x_min * width, box.y_min * height, box.x_max * width, box.y_max * height
-    if shot.motion_type == ProductionMotion.SLOW_PAN_DOWN:
-        viewport_aspect = max(plan.target_height / float(max(1, plan.target_width)), SCROLL_VIEWPORT_H_OVER_W)
-        visible_height = min(bottom - top, (right - left) * viewport_aspect)
-        travel = min(bottom - top - visible_height, shot.scroll_fraction_per_second * height * elapsed)
-        top += travel
-        bottom = top + visible_height
+    easing = getattr(shot, "easing", MotionEasing.LINEAR)
+    start_box = getattr(shot, "start_box", None)
+    end_box = getattr(shot, "end_box", None)
+
+    if start_box is not None and end_box is not None:
+        progress = elapsed / max(1e-6, float(shot.duration_sec))
+        cur_box = interpolate_region(start_box, end_box, progress, easing)
+        left, top, right, bottom = (
+            cur_box.x_min * width,
+            cur_box.y_min * height,
+            cur_box.x_max * width,
+            cur_box.y_max * height,
+        )
+    else:
+        box = shot.source_box
+        left, top, right, bottom = box.x_min * width, box.y_min * height, box.x_max * width, box.y_max * height
+        if shot.motion_type == ProductionMotion.SLOW_PAN_DOWN:
+            viewport_aspect = max(plan.target_height / float(max(1, plan.target_width)), SCROLL_VIEWPORT_H_OVER_W)
+            visible_height = min(bottom - top, (right - left) * viewport_aspect)
+            max_travel = max(0.0, bottom - top - visible_height)
+            if easing == MotionEasing.EASE_IN_OUT and shot.duration_sec > 0:
+                total_travel = min(max_travel, shot.scroll_fraction_per_second * height * shot.duration_sec)
+                travel = total_travel * apply_easing(elapsed / float(shot.duration_sec), easing)
+            else:
+                travel = min(max_travel, shot.scroll_fraction_per_second * height * elapsed)
+            top += travel
+            bottom = top + visible_height
     crop = image.crop((round(left), round(top), max(round(left)+1, round(right)), max(round(top)+1, round(bottom))))
     size = (plan.target_width, plan.target_height)
     canvas = _fast_blurred_background(
@@ -661,6 +688,11 @@ def build_shot_render_tasks(
                 "panel_width": int(panel.width),
                 "panel_height": int(panel.height),
                 "source_box": shot.source_box,
+                "start_box": getattr(shot, "start_box", None),
+                "end_box": getattr(shot, "end_box", None),
+                "easing": getattr(shot, "easing", MotionEasing.LINEAR),
+                "transition_in": getattr(shot, "transition_in", "cut"),
+                "transition_duration_sec": float(getattr(shot, "transition_duration_sec", 0.0)),
                 "motion_type": shot.motion_type,
                 "duration_sec": float(shot.duration_sec),
                 "quantized_duration_sec": frame_count / float(effective_fps),
@@ -703,6 +735,14 @@ def render_shot_clip(
     duration_sec = float(task["duration_sec"])
     quantized_dur = float(task.get("quantized_duration_sec") or (frame_count / float(fps)))
     box = _region_from_any(task["source_box"])
+    start_box_raw = task.get("start_box")
+    end_box_raw = task.get("end_box")
+    start_box = _region_from_any(start_box_raw) if start_box_raw is not None else None
+    end_box = _region_from_any(end_box_raw) if end_box_raw is not None else None
+    easing_raw = task.get("easing", MotionEasing.LINEAR)
+    easing = easing_raw if isinstance(easing_raw, MotionEasing) else MotionEasing(str(easing_raw))
+    transition_in = str(task.get("transition_in", "cut"))
+    transition_dur = float(task.get("transition_duration_sec", 0.0))
     motion = _motion_from_any(task["motion_type"])
     scroll_rate = float(task.get("scroll_fraction_per_second", 0.0))
     encoder = _resolve_encoder_name(task.get("encoder", "libx264"))
@@ -752,10 +792,14 @@ def render_shot_clip(
             subpixel_k = 2
         else:
             subpixel_k = 1
-        scaled_y_expr = (
-            f"min({scaled_max_travel * subpixel_k:.6f},"
-            f"{scaled_rate * subpixel_k:.6f}*min(t,{duration_sec:.6f}))"
-        )
+        total_travel_k = min(scaled_max_travel, scaled_rate * duration_sec) * subpixel_k
+        if easing == MotionEasing.EASE_IN_OUT and duration_sec > 0:
+            scaled_y_expr = f"{total_travel_k:.6f}*0.5*(1-cos(PI*min(1,max(0,t/{duration_sec:.6f}))))"
+        else:
+            scaled_y_expr = (
+                f"min({scaled_max_travel * subpixel_k:.6f},"
+                f"{scaled_rate * subpixel_k:.6f}*min(t,{duration_sec:.6f}))"
+            )
         pan_parts = ["setsar=1", "format=rgb24"]
         if subpixel_k > 1:
             pan_parts.append(f"scale=w=iw:h=ih*{subpixel_k}:flags=bilinear")
@@ -765,8 +809,57 @@ def render_shot_clip(
         pan_parts.append(f"crop=w={target_w}:h={target_h * subpixel_k}:x=0:y='{scaled_y_expr}'")
         if subpixel_k > 1:
             pan_parts.append(f"scale=w={target_w}:h={target_h}:flags=bilinear")
+        if transition_in == "crossfade" and transition_dur > 0:
+            pan_parts.append(f"fade=t=in:st=0:d={transition_dur:.3f}")
         pan_parts.append("format=yuv420p")
         base_vf = ",".join(pan_parts)
+    elif (
+        motion == ProductionMotion.STATIC_FOCUS
+        and start_box is not None
+        and end_box is not None
+        and start_box != end_box
+    ):
+        canvas_png = _get_or_create_static_canvas_png(
+            panel_path=panel_path,
+            box=start_box,
+            target_width=target_w,
+            target_height=target_h,
+            canvas_key=f"{canvas_key}_s_{start_box.x_min:.3f}_{start_box.y_min:.3f}",
+            canvas_dir=work_dir / "canvases",
+            canvas_cache=canvas_cache,
+            watermark_png=wm_png,
+            watermark_xy=(int(wm_xy[0]), int(wm_xy[1])),
+        )
+        input_args = ["-framerate", str(fps), "-i", str(canvas_png)]
+        sw = max(0.05, start_box.x_max - start_box.x_min)
+        sh = max(0.05, start_box.y_max - start_box.y_min)
+        ew = max(0.05, end_box.x_max - end_box.x_min)
+        eh = max(0.05, end_box.y_max - end_box.y_min)
+        zoom_w_ratio = max(0.5, min(1.0, ew / sw))
+        zoom_h_ratio = max(0.5, min(1.0, eh / sh))
+        rel_cx = max(0.0, min(1.0, (((end_box.x_min + end_box.x_max) / 2.0) - start_box.x_min) / sw))
+        rel_cy = max(0.0, min(1.0, (((end_box.y_min + end_box.y_max) / 2.0) - start_box.y_min) / sh))
+        max_on = max(1, frame_count - 1)
+        ease_on = (
+            f"0.5*(1-cos(PI*min(1,on/{max_on:.6f})))"
+            if easing == MotionEasing.EASE_IN_OUT
+            else f"min(1,on/{max_on:.6f})"
+        )
+        zoom_delta = max(0.0, (1.0 / max(0.5, min(zoom_w_ratio, zoom_h_ratio))) - 1.0)
+        focus_parts = [
+            "setsar=1",
+            "format=rgb24",
+            (
+                f"zoompan=z='1+{zoom_delta:.6f}*({ease_on})':"
+                f"x='(iw-iw/zoom)*{rel_cx:.6f}':"
+                f"y='(ih-ih/zoom)*{rel_cy:.6f}':"
+                f"d={frame_count}:s={target_w}x{target_h}:fps={fps}"
+            ),
+        ]
+        if transition_in == "crossfade" and transition_dur > 0:
+            focus_parts.append(f"fade=t=in:st=0:d={transition_dur:.3f}")
+        focus_parts.append("format=yuv420p")
+        base_vf = ",".join(focus_parts)
     else:
         canvas_png = _get_or_create_static_canvas_png(
             panel_path=panel_path,
@@ -784,6 +877,8 @@ def render_shot_clip(
         if loop_f:
             static_parts.append(loop_f)
         static_parts.append(f"setpts=N/({fps}*TB)")
+        if transition_in == "crossfade" and transition_dur > 0:
+            static_parts.append(f"fade=t=in:st=0:d={transition_dur:.3f}")
         base_vf = ",".join(static_parts)
 
     local_cues = list(task.get("local_subtitle_cues") or [])

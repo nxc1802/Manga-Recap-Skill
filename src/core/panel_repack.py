@@ -9,7 +9,7 @@ from __future__ import annotations
 from enum import Enum
 from pathlib import Path
 import shutil
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -18,9 +18,17 @@ from src.core.contact_sheet import ContactSheetGenerator
 from src.core.schemas import PanelItem, PanelManifest, PanelStatus, utc_iso_now
 from src.core.storage import atomic_write_json, calculate_sha256, load_manifest
 from src.core.streaming_segmenter import StreamingSegmenter
-from src.core.visual_contract import Region
+from src.core.visual_contract import (
+    ASPECT_CONTEXT_ONLY_MAX,
+    ASPECT_FOCUS_MAX,
+    ASPECT_REVIEW_MIN,
+    ASPECT_SCROLL_MAX,
+    AspectTier,
+    Region,
+    classify_panel_aspect,
+)
 
-SCROLL_VIEWPORT_H_OVER_W = 1.3
+SCROLL_VIEWPORT_H_OVER_W = ASPECT_FOCUS_MAX
 VALID_CROP_EDGES = ("left", "top", "right", "bottom")
 MAX_EDGE_TRIM_PCT = 40
 MAX_AXIS_TRIM_PCT = 60
@@ -28,10 +36,62 @@ MIN_CROP_SPAN = 0.40
 
 
 def compute_deterministic_motion(width: int, height: int, display_crop: Dict[str, float]) -> str:
-    """Derive deterministic scroll vs static motion hint from accepted crop geometry."""
-    crop_w = max(1.0, float(width) * float(display_crop["x_max"] - display_crop["x_min"]))
-    crop_h = max(1.0, float(height) * float(display_crop["y_max"] - display_crop["y_min"]))
-    return "scroll" if (crop_h / crop_w) > SCROLL_VIEWPORT_H_OVER_W else "static"
+    """Derive deterministic motion hint from accepted crop geometry using 4 aspect tiers."""
+    info = classify_panel_aspect(width, height, display_crop)
+    tier = info["tier"]
+    if tier == AspectTier.FOCUS.value:
+        return "focus"
+    if tier in (AspectTier.SCROLL.value, AspectTier.REVIEW_TALL.value):
+        return "scroll"
+    return "static"
+
+
+def summarize_panel_aspect_review(panels: Sequence[PanelItem]) -> Dict[str, Any]:
+    """Summarize segmented or repacked panels across the 4 H/W aspect tiers and flag tall panels for review."""
+    tier_counts = {
+        AspectTier.CONTEXT_ONLY_CANDIDATE.value: 0,
+        AspectTier.FOCUS.value: 0,
+        AspectTier.SCROLL.value: 0,
+        AspectTier.REVIEW_TALL.value: 0,
+    }
+    context_only_candidates: List[Dict[str, Any]] = []
+    review_tall_panels: List[Dict[str, Any]] = []
+
+    for panel in panels:
+        if panel.status == PanelStatus.SKIP:
+            continue
+        meta = panel.evidence_metadata or {}
+        display_crop = meta.get("display_crop") if isinstance(meta.get("display_crop"), dict) else None
+        info = classify_panel_aspect(panel.width, panel.height, display_crop)
+        tier = info["tier"]
+        tier_counts[tier] = tier_counts.get(tier, 0) + 1
+
+        if tier == AspectTier.CONTEXT_ONLY_CANDIDATE.value and panel.status == PanelStatus.ACTIVE:
+            context_only_candidates.append({
+                "panel_id": panel.panel_id,
+                "h_over_w": info["h_over_w"],
+                "suggested_group": PanelStatus.CONTEXT_ONLY.value,
+            })
+        elif tier == AspectTier.REVIEW_TALL.value and panel.status == PanelStatus.ACTIVE:
+            if not meta.get("tall_resolution"):
+                review_tall_panels.append({
+                    "panel_id": panel.panel_id,
+                    "h_over_w": info["h_over_w"],
+                    "suggested_actions": ["single_focus_clamp", "split_at"],
+                })
+
+    return {
+        "thresholds": {
+            "context_only_max": ASPECT_CONTEXT_ONLY_MAX,
+            "focus_max": ASPECT_FOCUS_MAX,
+            "scroll_max": ASPECT_SCROLL_MAX,
+            "review_min": ASPECT_REVIEW_MIN,
+        },
+        "tier_counts": tier_counts,
+        "context_only_candidates": context_only_candidates,
+        "review_tall_panels": review_tall_panels,
+        "needs_review": bool(review_tall_panels),
+    }
 
 
 class PanelPlanOp(str, Enum):
@@ -53,7 +113,9 @@ class PanelPlanItem(BaseModel):
     split_parts: int = Field(default=2, ge=2, le=8)
     split_ratios: Optional[List[float]] = None
     cut_ratios: Optional[List[float]] = None
-    tall_motion_hint: Optional[str] = Field(default=None, pattern=r"^(scroll|static)$")
+    tall_motion_hint: Optional[str] = Field(default=None, pattern=r"^(scroll|static|focus)$")
+    tall_resolution: Optional[Literal["single_focus_clamp", "scroll", "static"]] = None
+    focus_regions: Optional[List[Dict[str, float]]] = None
     crop_edges_pct: Optional[Dict[str, int]] = None
     display_crop: Optional[Dict[str, float]] = None
     crop_safe: bool = True
@@ -97,6 +159,9 @@ class PanelPlanItem(BaseModel):
             reg = Region.model_validate(self.display_crop)
             if (reg.x_max - reg.x_min) < MIN_CROP_SPAN or (reg.y_max - reg.y_min) < MIN_CROP_SPAN:
                 raise ValueError(f"display_crop span must be >= {MIN_CROP_SPAN} on both axes")
+        if self.focus_regions is not None:
+            for reg_dict in self.focus_regions:
+                Region.model_validate(reg_dict)
         return self
 
 
@@ -161,9 +226,16 @@ def _apply_vlm_crop_metadata(
             meta["display_crop"] = box
             meta["crop_method"] = "vlm_full_frame"
             meta.pop("crop_edges_pct", None)
+        aspect_info = classify_panel_aspect(width, height, box)
+        meta["aspect_tier"] = aspect_info["tier"]
+        meta["h_over_w"] = aspect_info["h_over_w"]
+        if item.tall_resolution is not None:
+            meta["tall_resolution"] = item.tall_resolution
+        if item.focus_regions is not None:
+            meta["focus_regions"] = [Region.model_validate(r).model_dump() for r in item.focus_regions]
         meta["tall_motion_hint"] = item.tall_motion_hint or compute_deterministic_motion(width, height, box)
     else:
-        for crop_key in ("display_crop", "crop_edges_pct", "crop_method", "tall_motion_hint"):
+        for crop_key in ("display_crop", "crop_edges_pct", "crop_method", "tall_motion_hint", "aspect_tier", "h_over_w", "tall_resolution"):
             meta.pop(crop_key, None)
 
 
@@ -342,6 +414,8 @@ def apply_panel_plan(
             panel_plan_applied=True,
         )
         atomic_write_json(chap_dir / "manifest.json", updated_manifest)
+        aspect_review = summarize_panel_aspect_review(new_panels)
+        atomic_write_json(chap_dir / "aspect_review.json", aspect_review)
         counts = {
             "active": sum(1 for p in new_panels if p.status == PanelStatus.ACTIVE),
             "context_only": sum(1 for p in new_panels if p.status == PanelStatus.CONTEXT_ONLY),
@@ -356,6 +430,7 @@ def apply_panel_plan(
             "panel_plan_applied": True,
             "fast_path": "metadata_only",
             "split_diagnostics": split_diagnostics,
+            "aspect_review": aspect_review,
         }
 
     needs_raw_extract = any(
@@ -561,6 +636,8 @@ def apply_panel_plan(
         shutil.rmtree(stage_panels, ignore_errors=True)
         shutil.rmtree(chap_dir / ".repack_stage_sheets", ignore_errors=True)
 
+    aspect_review = summarize_panel_aspect_review(new_panels)
+    atomic_write_json(chap_dir / "aspect_review.json", aspect_review)
     counts = {
         "active": sum(1 for p in new_panels if p.status == PanelStatus.ACTIVE),
         "context_only": sum(1 for p in new_panels if p.status == PanelStatus.CONTEXT_ONLY),
@@ -575,6 +652,7 @@ def apply_panel_plan(
         "panel_plan_applied": True,
         "fast_path": "structural_staged",
         "split_diagnostics": split_diagnostics,
+        "aspect_review": aspect_review,
     }
 
 

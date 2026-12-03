@@ -28,6 +28,96 @@ class ProductionMotion(str, Enum):
     STATIC_FOCUS = "static_focus"
 
 
+ASPECT_CONTEXT_ONLY_MAX = 0.5
+ASPECT_FOCUS_MAX = 1.3
+ASPECT_SCROLL_MAX = 2.0
+ASPECT_REVIEW_MIN = 2.0
+
+
+class AspectTier(str, Enum):
+    CONTEXT_ONLY_CANDIDATE = "context_only_candidate"
+    FOCUS = "focus"
+    SCROLL = "scroll"
+    REVIEW_TALL = "review_tall"
+
+
+class MotionEasing(str, Enum):
+    LINEAR = "linear"
+    EASE_IN_OUT = "ease_in_out"
+
+
+def classify_panel_aspect(
+    width: int,
+    height: int,
+    display_crop: dict | Region | None = None,
+) -> dict:
+    """Classify panel effective H/W into 4 deterministic aspect tiers."""
+    if width <= 0 or height <= 0:
+        raise ValueError("Panel width and height must be positive")
+    if display_crop is None:
+        eff_w, eff_h = float(width), float(height)
+    else:
+        reg = display_crop if isinstance(display_crop, Region) else Region.model_validate(display_crop)
+        eff_w = max(1.0, float(width) * (reg.x_max - reg.x_min))
+        eff_h = max(1.0, float(height) * (reg.y_max - reg.y_min))
+    h_over_w = round(eff_h / eff_w, 4)
+    if h_over_w < ASPECT_CONTEXT_ONLY_MAX:
+        return {
+            "h_over_w": h_over_w,
+            "tier": AspectTier.CONTEXT_ONLY_CANDIDATE.value,
+            "recommended_group": "context_only",
+            "recommended_motion": "static",
+            "needs_tall_review": False,
+        }
+    if h_over_w <= ASPECT_FOCUS_MAX:
+        return {
+            "h_over_w": h_over_w,
+            "tier": AspectTier.FOCUS.value,
+            "recommended_group": "active",
+            "recommended_motion": "focus",
+            "needs_tall_review": False,
+        }
+    if h_over_w < ASPECT_SCROLL_MAX:
+        return {
+            "h_over_w": h_over_w,
+            "tier": AspectTier.SCROLL.value,
+            "recommended_group": "active",
+            "recommended_motion": "scroll",
+            "needs_tall_review": False,
+        }
+    return {
+        "h_over_w": h_over_w,
+        "tier": AspectTier.REVIEW_TALL.value,
+        "recommended_group": "active",
+        "recommended_motion": "review",
+        "needs_tall_review": True,
+    }
+
+
+def apply_easing(progress: float, easing: MotionEasing = MotionEasing.EASE_IN_OUT) -> float:
+    """Map normalized progress [0, 1] through the requested easing curve."""
+    p = max(0.0, min(1.0, float(progress)))
+    if easing == MotionEasing.EASE_IN_OUT:
+        return 0.5 * (1.0 - math.cos(math.pi * p))
+    return p
+
+
+def interpolate_region(
+    start_box: Region,
+    end_box: Region,
+    progress: float,
+    easing: MotionEasing = MotionEasing.EASE_IN_OUT,
+) -> Region:
+    """Interpolate smoothly between start_box and end_box."""
+    t = apply_easing(progress, easing)
+    return Region(
+        x_min=round(start_box.x_min + (end_box.x_min - start_box.x_min) * t, 6),
+        y_min=round(start_box.y_min + (end_box.y_min - start_box.y_min) * t, 6),
+        x_max=round(start_box.x_max + (end_box.x_max - start_box.x_max) * t, 6),
+        y_max=round(start_box.y_max + (end_box.y_max - start_box.y_max) * t, 6),
+    )
+
+
 class VisualRole(str, Enum):
     SHOW = "show"
     CONTEXT_ONLY = "context_only"
@@ -49,6 +139,11 @@ class Shot(BaseModel):
     motion_type: ProductionMotion = ProductionMotion.STATIC
     scroll_fraction_per_second: float = Field(default=0, ge=0, le=0.12)
     duration_sec: float = Field(gt=0)
+    start_box: Region | None = None
+    end_box: Region | None = None
+    easing: MotionEasing = MotionEasing.EASE_IN_OUT
+    transition_in: Literal["cut", "crossfade"] = "cut"
+    transition_duration_sec: float = Field(default=0.0, ge=0.0, le=0.5)
 
     @model_validator(mode="after")
     def coherent(self):
@@ -63,6 +158,10 @@ class Shot(BaseModel):
             raise ValueError("A source cannot substitute itself")
         if self.motion_type != ProductionMotion.SLOW_PAN_DOWN and self.scroll_fraction_per_second:
             raise ValueError("Only downward motion may scroll")
+        if (self.start_box is None) != (self.end_box is None):
+            raise ValueError("start_box and end_box must either both be set or both be None")
+        if self.transition_in == "cut" and self.transition_duration_sec > 0.0:
+            raise ValueError("cut transition must have transition_duration_sec == 0.0")
         return self
 
 
