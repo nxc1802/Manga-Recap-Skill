@@ -30,8 +30,8 @@ class ProductionMotion(str, Enum):
 
 ASPECT_CONTEXT_ONLY_MAX = 0.5
 ASPECT_FOCUS_MAX = 1.3
-ASPECT_SCROLL_MAX = 2.0
-ASPECT_REVIEW_MIN = 2.0
+ASPECT_SCROLL_MAX = 3.0
+ASPECT_REVIEW_MIN = 3.0
 
 
 class AspectTier(str, Enum):

@@ -5,8 +5,8 @@ Follow the consolidated skill specification in [Manga Recap skill](.agents/skill
 ## Ownership & Scope
 
 - **Coding agent owns:** Visually inspecting `contact_sheets/` and `panels/`, panel classification (`active` / `context_only` / `skip`) and 4-sided crop decisions (`panel_plan.json` + `repack`), OCR and character tracking (`characters.json`, `story_summary.md`), writing faithful Vietnamese single-narrator `script.json`, selecting static/pan framing cues, and creating 16:9 thumbnails.
-- **Python CLI owns:** Deterministic crawling, VCS panel segmentation, deterministic `repack`, VieNeu-TTS v3 Turbo synthesis, FFmpeg 16:9 `landscape_fit` rendering, Kaggle Dual-T4 Policy B orchestration, Hugging Face archival, and YouTube upload/verification.
-- **Out of scope:** Creative cloud LLMs/VLMs, cloud speech APIs, mock TTS in production, Kaggle Policy A/CPU/single-GPU fallbacks, interactive YouTube prompt selectors, and external databases.
+- **Python CLI owns:** Deterministic crawling, VCS panel segmentation, deterministic `repack`, VieNeu-TTS v3 Turbo synthesis, FFmpeg 16:9 `landscape_fit` rendering, Cloud GPU orchestration (**Marimo**, **Kaggle Dual-T4**, **Google Colab**), Hugging Face archival, and YouTube upload/verification.
+- **Out of scope:** Creative cloud LLMs/VLMs, cloud speech APIs, mock TTS in production, local TTS/render compute execution, Kaggle Policy A/CPU/single-GPU fallbacks, interactive YouTube prompt selectors, and external databases.
 
 ## Repository Conventions
 

@@ -9,10 +9,10 @@ from src.core.storage import atomic_write_json
 from src.render.watermark import resolve_channel_watermark
 
 
-def test_default_kaggle_queue_timeout_is_300(tmp_path: Path):
-    assert DEFAULT_KAGGLE_QUEUE_TIMEOUT_SEC == 300.0
+def test_default_kaggle_queue_timeout_is_900(tmp_path: Path):
+    assert DEFAULT_KAGGLE_QUEUE_TIMEOUT_SEC == 900.0
     budget = estimate_workload_budgets(tmp_path, ["1"], "produce", gpu=True)
-    assert budget.queue_timeout_sec == 300.0
+    assert budget.queue_timeout_sec == 900.0
 
 
 def test_async_chapter_finalizer_defaults_to_two_workers():

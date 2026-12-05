@@ -50,8 +50,9 @@ def test_classify_panel_aspect_four_tiers():
     assert classify_panel_aspect(1000, 1000)["tier"] == AspectTier.FOCUS.value
     assert classify_panel_aspect(1000, 1300)["tier"] == AspectTier.FOCUS.value
     assert classify_panel_aspect(1000, 1600)["tier"] == AspectTier.SCROLL.value
-    assert classify_panel_aspect(1000, 2000)["tier"] == AspectTier.REVIEW_TALL.value
-    assert classify_panel_aspect(1000, 2500)["needs_tall_review"] is True
+    assert classify_panel_aspect(1000, 2500)["tier"] == AspectTier.SCROLL.value
+    assert classify_panel_aspect(1000, 3000)["tier"] == AspectTier.REVIEW_TALL.value
+    assert classify_panel_aspect(1000, 3500)["needs_tall_review"] is True
 
 
 def test_easing_and_region_interpolation():
@@ -73,7 +74,7 @@ def test_summarize_panel_aspect_review_flags_context_and_tall(tmp_path: Path):
         ("p1", 1000, 300),   # < 0.5 -> context_only_candidate
         ("p2", 1000, 1000),  # 1.0 -> focus
         ("p3", 1000, 1600),  # 1.6 -> scroll
-        ("p4", 1000, 2400),  # >= 2.0 -> review_tall
+        ("p4", 1000, 3400),  # >= 3.0 -> review_tall
     ]
     panels = []
     for i, (pid, w, h) in enumerate(specs, 1):
@@ -177,11 +178,11 @@ def test_unified_camera_motion_tiers_and_weighted_pacing(tmp_path: Path):
             filename="p_tall2f.png",
             relative_path="panels/p_tall2f.png",
             source_image="p3.png",
-            crop_box=(0, 0, 400, 1000),
+            crop_box=(0, 0, 400, 1300),
             width=400,
-            height=1000,
-            aspect_ratio=0.4,
-            sha256=_make_panel_file(p_tall_2f_path, 400, 1000),
+            height=1300,
+            aspect_ratio=0.308,
+            sha256=_make_panel_file(p_tall_2f_path, 400, 1300),
             evidence_metadata={
                 "text_detection_uncertain": False,
                 "focus_regions": [
@@ -196,11 +197,11 @@ def test_unified_camera_motion_tiers_and_weighted_pacing(tmp_path: Path):
             filename="p_tall1f.png",
             relative_path="panels/p_tall1f.png",
             source_image="p4.png",
-            crop_box=(0, 0, 400, 1000),
+            crop_box=(0, 0, 400, 1300),
             width=400,
-            height=1000,
-            aspect_ratio=0.4,
-            sha256=_make_panel_file(p_tall_1f_path, 400, 1000),
+            height=1300,
+            aspect_ratio=0.308,
+            sha256=_make_panel_file(p_tall_1f_path, 400, 1300),
             evidence_metadata={
                 "text_detection_uncertain": False,
                 "tall_resolution": "single_focus_clamp",
@@ -268,3 +269,53 @@ def test_unified_camera_motion_tiers_and_weighted_pacing(tmp_path: Path):
     with Image.open(f_start) as im0, Image.open(f_mid) as im1:
         diff = np.mean(np.abs(np.asarray(im1, dtype=np.float32) - np.asarray(im0, dtype=np.float32)))
         assert diff > 1.0
+
+
+def test_resolve_visual_plan_auto_upgrades_legacy_policy_fingerprint(tmp_path: Path):
+    from src.render.visual_policy import _compute_legacy_input_fingerprint, resolve_visual_plan
+
+    (tmp_path / "panels").mkdir()
+    p_path = tmp_path / "panels" / "p1.png"
+    sha = _make_panel_file(p_path, 400, 400)
+    panels = [
+        PanelItem(
+            panel_id="p1",
+            sequence_number=1,
+            filename="p1.png",
+            relative_path="panels/p1.png",
+            source_image="page1.png",
+            crop_box=(0, 0, 400, 400),
+            width=400,
+            height=400,
+            aspect_ratio=1.0,
+            sha256=sha,
+            evidence_metadata={"text_detection_uncertain": False},
+        )
+    ]
+    manifest = PanelManifest(project_slug="unit", chapter_number="1", panels=panels)
+    script = RecapScript(
+        project_slug="unit",
+        chapter_number="1",
+        segments=[ScriptSegment(seq_id="s1", evidence_panel_ids=["p1"], narrator_text="hi", duration=2.0)],
+    )
+    legacy_fp = _compute_legacy_input_fingerprint(manifest, script, 640, 360, 30, True)
+    legacy_plan = VisualPlan(
+        chapter_number="1",
+        input_fingerprint=legacy_fp,
+        motion_enabled=True,
+        shots=[Shot(shot_id="shot_00001", segment_id="s1", source_panel_id="p1", duration_sec=2.0)],
+        target_width=640,
+        target_height=360,
+        fps=30,
+        total_duration_sec=2.0,
+    )
+    legacy_plan.save(tmp_path / "visual_plan.json")
+
+    upgraded = resolve_visual_plan(tmp_path, manifest, script, target_width=640, target_height=360, fps=30, motion_enabled=True)
+    assert upgraded.input_fingerprint != legacy_fp
+    assert upgraded.shots[0].motion_type == ProductionMotion.STATIC_FOCUS
+    assert upgraded.shots[0].start_box is not None
+
+    script.segments[0].narrator_text = "changed narration"
+    with pytest.raises(ValueError, match="VisualPlan source/config is stale: input_fingerprint"):
+        resolve_visual_plan(tmp_path, manifest, script, target_width=640, target_height=360, fps=30, motion_enabled=True)

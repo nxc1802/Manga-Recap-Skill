@@ -639,6 +639,7 @@ def build_shot_render_tasks(
     watermark_xy: Optional[Tuple[int, int]] = None,
     start_seconds: float = 0.0,
     start_index: int = 0,
+    ffmpeg_threads: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Builds deterministic per-shot render tasks quantized to frame_schedule(plan)."""
     effective_fps = int(fps_override) if fps_override is not None else plan.fps
@@ -711,6 +712,7 @@ def build_shot_render_tasks(
                 "local_subtitle_cues": local_cues,
                 "watermark_png_path": watermark_png_path,
                 "watermark_xy": watermark_xy,
+                "ffmpeg_threads": ffmpeg_threads,
             }
         )
     return tasks
@@ -846,13 +848,15 @@ def render_shot_clip(
             else f"min(1,on/{max_on:.6f})"
         )
         zoom_delta = max(0.0, (1.0 / max(0.5, min(zoom_w_ratio, zoom_h_ratio))) - 1.0)
+        subpixel_z = 4 if target_w <= 1280 else 2
         focus_parts = [
             "setsar=1",
             "format=rgb24",
+            f"scale=iw*{subpixel_z}:ih*{subpixel_z}:flags=bilinear",
             (
                 f"zoompan=z='1+{zoom_delta:.6f}*({ease_on})':"
-                f"x='(iw-iw/zoom)*{rel_cx:.6f}':"
-                f"y='(ih-ih/zoom)*{rel_cy:.6f}':"
+                f"x='iw/2-(iw/zoom/2)':"
+                f"y='ih/2-(ih/zoom/2)':"
                 f"d={frame_count}:s={target_w}x{target_h}:fps={fps}"
             ),
         ]
@@ -998,6 +1002,9 @@ def render_shot_clip(
         else:
             cmd += ["-vf", base_vf]
 
+        ffmpeg_threads = task.get("ffmpeg_threads")
+        if ffmpeg_threads is not None and int(ffmpeg_threads) > 0:
+            cmd += ["-threads", str(int(ffmpeg_threads)), "-filter_threads", "1"]
         cmd += [
             *codec_args,
             "-pix_fmt",
@@ -1098,6 +1105,7 @@ def render_visual_plan_fast(
         wm_png, wm_xy = prepare_shot_watermark(
             chapter_dir, work_dir, plan.target_width, plan.target_height, watermark_path)
 
+        auto_threads = 2 if int(max_workers) >= 4 else None
         tasks = build_shot_render_tasks(
             Path(chapter_dir),
             plan,
@@ -1110,6 +1118,7 @@ def render_visual_plan_fast(
             quality_mode=quality_mode,
             watermark_png_path=wm_png,
             watermark_xy=wm_xy,
+            ffmpeg_threads=auto_threads,
         )
 
         # Pre-populate static canvases once per unique canvas_key before parallel encode

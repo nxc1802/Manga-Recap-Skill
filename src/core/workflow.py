@@ -1511,8 +1511,8 @@ def preview_chapter(
         cloud_res = MarimoCloudService().dispatch_chapter_job(
             project_slug,
             str(chapter_num),
-            render_workers=render_workers,
-            encoder=encoder or "libx264",
+            render_workers=int(render_workers) if render_workers is not None else 0,
+            encoder=encoder or "auto",
         )
     else:
         raise DomainValidationError(
@@ -1761,7 +1761,7 @@ def produce_chapters(
     compile_after: bool = False,
     cleanup: bool = False,
     encoder: Optional[str] = None,
-    render_workers: int = 2,
+    render_workers: Optional[int] = None,
     tts_workers: int = 2,
     force: bool = False,
 ) -> Dict[str, Any]:
@@ -1821,7 +1821,7 @@ def produce_chapters(
             chapters=target_chapters,
             gpu=True,
             compile_feature=compile_after,
-            render_workers=render_workers,
+            render_workers=int(render_workers) if render_workers is not None else 2,
             encoder_preference=encoder or "auto",
         )
         return {
@@ -1836,7 +1836,7 @@ def produce_chapters(
         cloud_res = ColabCloudService().dispatch_chapter_job(
             project_slug=project_slug,
             chapter_number=target_chapters[0],
-            render_workers=render_workers,
+            render_workers=int(render_workers) if render_workers is not None else 2,
             encoder=encoder or "auto",
             series_chapters=target_chapters,
             compile_feature=compile_after,
@@ -1853,8 +1853,8 @@ def produce_chapters(
         cloud_res = MarimoCloudService().dispatch_chapter_job(
             project_slug=project_slug,
             chapter_number=target_chapters[0],
-            render_workers=render_workers,
-            encoder=encoder or "libx264",
+            render_workers=int(render_workers) if render_workers is not None else 0,
+            encoder=encoder or "auto",
             series_chapters=target_chapters,
             compile_feature=compile_after,
         )

@@ -124,7 +124,7 @@ def _valid_answer(qid, value):
     if qid == "Q01":
         return _text(_source(value)) and bool(value.get("chapters") or value.get("chapter"))
     if qid == "Q02":
-        return _choice(value, {"local", "kaggle"})
+        return _choice(value, {"kaggle", "colab", "marimo"})
     if qid == "Q03":
         return _text(value) and is_valid_voice_id(value)
     if qid == "Q04":

@@ -31,7 +31,7 @@ def unit_project(tmp_path, monkeypatch):
     root = tmp_path / "projects" / "unit"
     chapter = root / "chapters" / "1"
     answers = _make_valid_answers_dict()
-    for key, value in dict(Q02="local", Q05=False, Q08={"no_upload": True}, Q09="preview", Q10=False).items():
+    for key, value in dict(Q02="kaggle", Q05=False, Q08={"no_upload": True}, Q09="preview", Q10=False).items():
         answers[key]["user_answer"] = value
     setup = record_series_setup("unit", answers, project_dir=root)
     atomic_write_json(root / "voice_selection.json", dict(project_slug="unit", primary_voice="Ngọc Huyền", reviewer="unit fixture", status="approved", speed=1.0))

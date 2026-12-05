@@ -120,7 +120,7 @@ def _make_audio_wav(path: Path, duration_sec: float, freq_hz: float = 440.0) -> 
 def _make_valid_setup_answers(source_dir: Path, *, burn_subtitles: bool = False) -> Dict[str, Any]:
     defaults = {
         "Q01": {"source": str(source_dir), "chapters": "1"},
-        "Q02": "local",
+        "Q02": "kaggle",
         "Q03": "Ngọc Huyền",
         "Q04": 1.0,
         "Q05": burn_subtitles,

@@ -23,6 +23,7 @@ from src.cloud.session_pool import KaggleSessionPool
 from src.cloud.lifecycle import (
     DEFAULT_KAGGLE_QUEUE_TIMEOUT_SEC,
     LifecycleState,
+    build_manual_action_guidance,
     check_no_duplicate_active_job,
     estimate_workload_budgets,
     normalize_remote_status,
@@ -31,6 +32,7 @@ from src.cloud.lifecycle import (
     release_pre_submit_reservation,
     reserve_cloud_job_slot,
 )
+from src.cloud.telemetry import record_queue_telemetry
 from src.core.logger import logger
 from src.core.project import get_chapter_dir, get_project_dir
 from src.core.storage import atomic_write_json, read_json
@@ -344,62 +346,54 @@ class KaggleCloudService:
                 compile_feature=compile_feature,
             )
 
-        series = series_chapters is not None
-        project = get_project_dir(project_slug)
-        job_state_path = (project if series else (project / "chapters" / str(chapter_number))) / "cloud_job.json"
         start_idx = getattr(self, "_account_index", 0)
         ordered_indices = [(start_idx + offset) % len(accounts) for offset in range(len(accounts))]
-        queued_accounts: List[str] = []
+        busy_accounts: List[str] = []
+        chosen_idx: Optional[int] = None
+        first_auth_idx: Optional[int] = None
 
-        for attempt_idx, acct_idx in enumerate(ordered_indices):
+        for acct_idx in ordered_indices:
             if acct_idx != self._account_index:
                 self._select_account(acct_idx)
             if not self.is_authenticated:
                 continue
-            cand_slug = (
-                None
-                if kernel_slug is None
-                else (kernel_slug if attempt_idx == 0 else f"{kernel_slug}-{attempt_idx}")
-            )
-            try:
-                return self._dispatch_chapter_job_single_account(
-                    project_slug,
-                    chapter_number,
-                    kernel_slug=cand_slug,
-                    gpu=gpu,
-                    wait=wait,
-                    poll_interval=poll_interval,
-                    timeout_seconds=timeout_seconds,
-                    queue_timeout_seconds=queue_timeout_seconds,
-                    queue_notice_seconds=queue_notice_seconds,
-                    dataset_timeout_seconds=dataset_timeout_seconds,
-                    job_type=job_type,
-                    render_workers=render_workers,
-                    encoder_preference=encoder_preference,
-                    series_chapters=series_chapters,
-                    compile_feature=compile_feature,
-                )
-            except KaggleQueueTimeoutError as exc:
-                queued_accounts.append(self.account_name)
-                if attempt_idx + 1 < len(ordered_indices):
-                    logger.warning(
-                        f"Kaggle account '{self.account_name}' remained QUEUED past timeout "
-                        f"({len(queued_accounts)}/{len(ordered_indices)}); switching to next account..."
-                    )
-                    job_state_path.unlink(missing_ok=True)
-                    continue
-                raise KaggleQueueTimeoutError(
-                    f"All {len(queued_accounts)} Kaggle accounts remained QUEUED "
-                    f"({', '.join(queued_accounts)}); stopping.",
-                    category="queue_timeout",
-                    provider="kaggle",
-                ) from exc
+            if first_auth_idx is None:
+                first_auth_idx = acct_idx
+            client = self._client()
+            active_kernels = client.list_active_kernels() if hasattr(client, "list_active_kernels") else []
+            if not active_kernels:
+                chosen_idx = acct_idx
+                break
+            busy_accounts.append(f"{self.account_name}({len(active_kernels)})")
 
-        raise KaggleQueueTimeoutError(
-            f"All {len(queued_accounts)} Kaggle accounts remained QUEUED "
-            f"({', '.join(queued_accounts)}); stopping.",
-            category="queue_timeout",
-            provider="kaggle",
+        if chosen_idx is None:
+            if first_auth_idx is None:
+                raise RuntimeError("Kaggle API is not authenticated")
+            chosen_idx = first_auth_idx
+            if busy_accounts:
+                logger.warning(
+                    f"All authenticated Kaggle accounts have active remote sessions ({', '.join(busy_accounts)}); "
+                    f"proceeding on '{accounts[chosen_idx]}'."
+                )
+        if chosen_idx != self._account_index:
+            self._select_account(chosen_idx)
+
+        return self._dispatch_chapter_job_single_account(
+            project_slug,
+            chapter_number,
+            kernel_slug=kernel_slug,
+            gpu=gpu,
+            wait=wait,
+            poll_interval=poll_interval,
+            timeout_seconds=timeout_seconds,
+            queue_timeout_seconds=queue_timeout_seconds,
+            queue_notice_seconds=queue_notice_seconds,
+            dataset_timeout_seconds=dataset_timeout_seconds,
+            job_type=job_type,
+            render_workers=render_workers,
+            encoder_preference=encoder_preference,
+            series_chapters=series_chapters,
+            compile_feature=compile_feature,
         )
 
     def _dispatch_chapter_job_single_account(
@@ -435,8 +429,10 @@ class KaggleCloudService:
         chapter = project / "chapters" / str(chapter_number)
         job_state_path = (project if series else chapter) / "cloud_job.json"
 
-        resolved_queue_timeout: Optional[float] = 60.0 if queue_timeout_seconds is None else (
-            None if float(queue_timeout_seconds) <= 0 else float(queue_timeout_seconds)
+        resolved_queue_timeout: Optional[float] = (
+            DEFAULT_KAGGLE_QUEUE_TIMEOUT_SEC
+            if queue_timeout_seconds is None
+            else (None if float(queue_timeout_seconds) <= 0 else float(queue_timeout_seconds))
         )
         budget = estimate_workload_budgets(
             project,
@@ -1014,6 +1010,59 @@ class KaggleCloudService:
         self._write_cloud_job_state(state_path, updated)
         return updated
 
+    def resume_job(
+        self,
+        project_slug: str,
+        chapter_number: Optional[str] = None,
+        *,
+        queue_timeout_seconds: Optional[float] = None,
+        repush: bool = False,
+    ) -> Dict[str, Any]:
+        """Resumes a QUEUED/NEEDS_MANUAL_ACTION Kaggle job on its original account, or repushes after manual cancel."""
+        target_dir = get_chapter_dir(project_slug, chapter_number) if chapter_number else get_project_dir(project_slug)
+        state_path = target_dir / "cloud_job.json"
+        state = load_cloud_job_state(state_path)
+        if state.project_slug != project_slug:
+            raise ValueError("Cloud job project mismatch")
+        if state.status == "synced" and state.result is not None:
+            return state.result
+
+        if not repush:
+            if queue_timeout_seconds is not None:
+                job_dict = state.model_dump(mode="json")
+                budget_dict = dict(job_dict.get("budget") or {})
+                budget_dict["queue_timeout_sec"] = (
+                    None if float(queue_timeout_seconds) <= 0 else float(queue_timeout_seconds)
+                )
+                job_dict["budget"] = budget_dict
+                self._write_cloud_job_state(state_path, job_dict)
+            return self.pull(project_slug, chapter_number)
+
+        client, restore_fn = self.bind_job_account(state.account_name, state.username)
+        if client is None:
+            raise RuntimeError(
+                f"Authenticate the Kaggle account '{state.account_name}' ({state.username}) that owns job '{state.kernel_ref}'"
+            )
+        try:
+            _, norm, _ = client.get_kernel_status(state.kernel_ref)
+            if norm == "RUNNING":
+                raise RuntimeError(
+                    f"Cannot repush while remote kernel '{state.kernel_ref}' is still RUNNING; run 'cloud resume' without --repush."
+                )
+        finally:
+            if callable(restore_fn):
+                restore_fn()
+
+        state_path.unlink(missing_ok=True)
+        return self.dispatch_chapter_job(
+            project_slug=project_slug,
+            chapter_number=str(chapter_number or state.chapter_number or "1"),
+            job_type=state.job_type,
+            series_chapters=(list(state.chapters) if state.series else None),
+            account_name=state.account_name,
+            queue_timeout_seconds=queue_timeout_seconds,
+        )
+
     def _wait_for_dataset_ready(
         self,
         ds_ref: str,
@@ -1035,7 +1084,7 @@ class KaggleCloudService:
         target_kernel_ref: str,
         *,
         timeout_seconds: int = 3600,
-        queue_timeout_seconds: Optional[float] = 60.0,
+        queue_timeout_seconds: Optional[float] = DEFAULT_KAGGLE_QUEUE_TIMEOUT_SEC,
         queue_notice_seconds: Optional[float] = 30.0,
         poll_interval: int = 6,
         heartbeat_interval_sec: float = 30.0,
@@ -1107,6 +1156,13 @@ class KaggleCloudService:
             if left_queue_at is None and norm != "QUEUED":
                 left_queue_at = now
                 started_running_iso = started_running_iso or datetime.now(timezone.utc).isoformat()
+                record_queue_telemetry(
+                    account_name=getattr(self, "account_name", base_meta.get("account_name", "unknown")),
+                    kernel_ref=target_kernel_ref,
+                    queued_since=queued_since_iso,
+                    queue_elapsed_sec=now - t0,
+                    outcome="started_or_complete",
+                )
 
             if norm in {"COMPLETE", "COMPLETED"}:
                 logger.info(f"Kaggle {label} COMPLETE in {int(elapsed)}s!")
@@ -1149,18 +1205,35 @@ class KaggleCloudService:
                 and float(queue_timeout_seconds) > 0
                 and elapsed >= float(queue_timeout_seconds)
             ):
+                acct_name = getattr(self, "account_name", base_meta.get("account_name", "unknown"))
+                proj_slug = str(base_meta.get("project_slug") or "")
+                ch_num = None if base_meta.get("series") else (
+                    str(base_meta["chapter_number"]) if base_meta.get("chapter_number") else None
+                )
+                guidance = build_manual_action_guidance(
+                    proj_slug, ch_num, target_kernel_ref, acct_name, elapsed
+                )
+                record_queue_telemetry(
+                    account_name=acct_name,
+                    kernel_ref=target_kernel_ref,
+                    queued_since=queued_since_iso,
+                    queue_elapsed_sec=elapsed,
+                    outcome="needs_manual_action",
+                )
                 _persist(
-                    LifecycleState.QUEUE_TIMEOUT,
+                    LifecycleState.NEEDS_MANUAL_ACTION,
                     {
                         "queue_timeout_seconds": float(queue_timeout_seconds),
                         "queue_notice_emitted": queue_notice_emitted,
                         "last_remote_status": last_norm,
+                        "kernel_url": guidance["kernel_url"],
+                        "manual_action": guidance,
                     },
                 )
                 raise KaggleQueueTimeoutError(
-                    f"Kaggle Cloud job '{target_kernel_ref}' (account '{getattr(self, 'account_name', 'unknown')}') "
+                    f"Kaggle Cloud job '{target_kernel_ref}' (account '{acct_name}') "
                     f"remained QUEUED for {int(elapsed)}s (limit={int(queue_timeout_seconds)}s). "
-                    "Remote kernel may still be queued/running; cancel via Kaggle UI and reconcile, or pull before resubmitting.",
+                    f"Manual action required: open {guidance['kernel_url']} on Kaggle Web, then run '{guidance['resume_command']}'.",
                     category="queue_timeout",
                     provider="kaggle",
                 )

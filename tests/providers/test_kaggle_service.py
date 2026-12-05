@@ -99,8 +99,10 @@ def test_poll_queue_timeout_and_fail_closed_without_rotation(tmp_path, monkeypat
             job_metadata={"job_type": "render"},
         )
     saved = json.loads(state_file.read_text(encoding="utf-8"))
-    assert saved["status"] == "QUEUE_TIMEOUT"
+    assert saved["status"] == "NEEDS_MANUAL_ACTION"
     assert saved["kernel_ref"] == "u1/stuck-kernel"
+    assert saved["kernel_url"] == "https://www.kaggle.com/code/u1/stuck-kernel"
+    assert "resume" in saved["manual_action"]["resume_command"]
     assert "cancel_attempted" not in saved
 
     # 2. CANCEL_ACKNOWLEDGED fails immediately without waiting for timeout
@@ -156,9 +158,8 @@ def test_render_dispatch_requires_voice_approval_before_kaggle_push(tmp_path, mo
         package_payload(proj_dir, "1", tmp_path / "out.tar.gz", "render")
 
 
-def test_dispatch_rotates_account_on_queue_timeout_and_succeeds_on_next(tmp_path, monkeypatch):
+def test_dispatch_skips_busy_account_before_push(tmp_path, monkeypatch):
     from src.cloud.account_manager import KaggleAccountManager
-    from src.cloud.kaggle_service import KaggleQueueTimeoutError
 
     mgr = KaggleAccountManager(tmp_path / "kaggle_accounts.json")
     mgr.add("acct_1", "KGAT_token_1")
@@ -174,24 +175,30 @@ def test_dispatch_rotates_account_on_queue_timeout_and_succeeds_on_next(tmp_path
     chap_dir.mkdir(parents=True)
     monkeypatch.setattr("src.cloud.kaggle_service.get_project_dir", lambda _: proj_dir)
 
+    class _FakeClient:
+        def __init__(self, acct):
+            self.acct = acct
+            self.is_authenticated = True
+
+        def list_active_kernels(self):
+            return [{"kernel_ref": "acct_1/busy", "status": "QUEUED"}] if self.acct == "acct_1" else []
+
+    monkeypatch.setattr(KaggleCloudService, "_client", lambda self: _FakeClient(self.account_name))
+
     attempts = []
 
     def _fake_single(self, *args, **kwargs):
         attempts.append(self.account_name)
-        if self.account_name == "acct_1":
-            (chap_dir / "cloud_job.json").write_text('{"status":"QUEUE_TIMEOUT"}', encoding="utf-8")
-            raise KaggleQueueTimeoutError("queued", category="queue_timeout", provider="kaggle")
         return {"status": "success", "account": self.account_name}
 
     monkeypatch.setattr(KaggleCloudService, "_dispatch_chapter_job_single_account", _fake_single)
     svc = KaggleCloudService()
     res = svc.dispatch_chapter_job("proj", "1", job_type="tts", wait=True)
-    assert attempts == ["acct_1", "acct_2"]
     assert res["account"] == "acct_2"
-    assert not (chap_dir / "cloud_job.json").exists()
+    assert attempts == ["acct_2"]
 
 
-def test_dispatch_stops_when_all_four_accounts_queue_timeout(tmp_path, monkeypatch):
+def test_dispatch_enters_needs_manual_action_without_rotating_on_queue_timeout(tmp_path, monkeypatch):
     from src.cloud.account_manager import KaggleAccountManager
     from src.cloud.kaggle_service import KaggleQueueTimeoutError
 
@@ -205,17 +212,70 @@ def test_dispatch_stops_when_all_four_accounts_queue_timeout(tmp_path, monkeypat
         lambda self: (setattr(self, "_api", object()), setattr(self, "_username", self.account_name)),
     )
     proj_dir = tmp_path / "proj4"
-    (proj_dir / "chapters" / "1").mkdir(parents=True)
+    chap_dir = proj_dir / "chapters" / "1"
+    chap_dir.mkdir(parents=True)
     monkeypatch.setattr("src.cloud.kaggle_service.get_project_dir", lambda _: proj_dir)
 
     attempts = []
 
     def _always_queue(self, *args, **kwargs):
         attempts.append(self.account_name)
-        raise KaggleQueueTimeoutError("queued", category="queue_timeout", provider="kaggle")
+        (chap_dir / "cloud_job.json").write_text(
+            json.dumps({
+                "project_slug": "proj4",
+                "chapter_number": "1",
+                "kernel_ref": f"{self.account_name}/k1",
+                "account_name": self.account_name,
+                "username": self.account_name,
+                "status": "NEEDS_MANUAL_ACTION",
+                "manual_action": {
+                    "kernel_url": f"https://www.kaggle.com/code/{self.account_name}/k1",
+                    "resume_command": "manga-recap cloud resume --project proj4 --chapter 1 --json",
+                },
+            }),
+            encoding="utf-8",
+        )
+        raise KaggleQueueTimeoutError("remained QUEUED", category="queue_timeout", provider="kaggle")
 
     monkeypatch.setattr(KaggleCloudService, "_dispatch_chapter_job_single_account", _always_queue)
     svc = KaggleCloudService()
-    with pytest.raises(KaggleQueueTimeoutError, match="All 4 Kaggle accounts remained QUEUED"):
+    with pytest.raises(KaggleQueueTimeoutError, match="remained QUEUED"):
         svc.dispatch_chapter_job("proj4", "1", job_type="tts", wait=True)
-    assert attempts == ["acct_1", "acct_2", "acct_3", "acct_4"]
+    assert attempts == ["acct_1"]
+    saved = json.loads((chap_dir / "cloud_job.json").read_text(encoding="utf-8"))
+    assert saved["status"] == "NEEDS_MANUAL_ACTION"
+
+
+def test_resume_job_repush_blocks_when_running_and_resumes_when_queued(tmp_path, monkeypatch):
+    proj_dir = tmp_path / "proj_res"
+    chap_dir = proj_dir / "chapters" / "1"
+    chap_dir.mkdir(parents=True)
+    state_file = chap_dir / "cloud_job.json"
+    state_file.write_text(
+        json.dumps({
+            "project_slug": "proj_res",
+            "chapter_number": "1",
+            "job_type": "produce",
+            "kernel_ref": "acct_1/k_res",
+            "account_name": "acct_1",
+            "username": "acct_1",
+            "status": "NEEDS_MANUAL_ACTION",
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("src.cloud.kaggle_service.get_chapter_dir", lambda *_: chap_dir)
+    monkeypatch.setattr("src.cloud.kaggle_service.get_project_dir", lambda *_: proj_dir)
+
+    svc = object.__new__(KaggleCloudService)
+    fake_client = MagicMock()
+    fake_client.get_kernel_status.return_value = ("RUNNING", "RUNNING", None)
+    svc.bind_job_account = lambda *a, **kw: (fake_client, None)
+
+    with pytest.raises(RuntimeError, match="still RUNNING"):
+        svc.resume_job("proj_res", "1", repush=True)
+
+    called = {}
+    svc.pull = lambda p, c=None: called.update({"project": p, "chapter": c}) or {"status": "success"}
+    res = svc.resume_job("proj_res", "1", repush=False)
+    assert res["status"] == "success"
+    assert called == {"project": "proj_res", "chapter": "1"}

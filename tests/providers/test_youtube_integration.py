@@ -187,7 +187,7 @@ def _build_ready_youtube_project(
     out_proj_dir.mkdir(parents=True, exist_ok=True)
 
     answers = _make_valid_answers_dict()
-    answers["Q02"]["user_answer"] = "local"
+    answers["Q02"]["user_answer"] = "kaggle"
     answers["Q05"]["user_answer"] = False
     answers["Q08"]["user_answer"] = q08 if q08 is not None else {"account": "kênh_review_vip", "privacy": "unlisted"}
     answers["Q09"]["user_answer"] = "preview"

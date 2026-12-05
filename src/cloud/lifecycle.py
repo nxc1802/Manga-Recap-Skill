@@ -36,6 +36,7 @@ class LifecycleState:
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
     QUEUE_TIMEOUT = "QUEUE_TIMEOUT"
+    NEEDS_MANUAL_ACTION = "NEEDS_MANUAL_ACTION"
     CLIENT_TIMEOUT = "CLIENT_TIMEOUT"
 
 
@@ -49,6 +50,7 @@ ACTIVE_JOB_STATES = {
     "COMPLETED",
     LifecycleState.REMOTE_COMPLETE,
     LifecycleState.QUEUE_TIMEOUT,
+    LifecycleState.NEEDS_MANUAL_ACTION,
     LifecycleState.CLIENT_TIMEOUT,
 }
 
@@ -65,7 +67,34 @@ TERMINAL_LOCAL_STATES = {s.upper() for s in TERMINAL_REMOTE_FAILURE_STATES} | {
 }
 
 MAX_KAGGLE_GPU_SESSION_SEC = 32400  # 9h Kaggle interactive/batch GPU session ceiling
-DEFAULT_KAGGLE_QUEUE_TIMEOUT_SEC = float(os.environ.get("MANGA_RECAP_KAGGLE_QUEUE_TIMEOUT_SEC", "300.0"))
+DEFAULT_KAGGLE_QUEUE_TIMEOUT_SEC = float(os.environ.get("MANGA_RECAP_KAGGLE_QUEUE_TIMEOUT_SEC", "900.0"))
+
+
+def build_manual_action_guidance(
+    project_slug: str,
+    chapter_number: Optional[str],
+    kernel_ref: str,
+    account_name: str,
+    queue_elapsed_sec: float,
+) -> Dict[str, Any]:
+    """Build structured manual intervention guidance when a Kaggle session stalls in QUEUED."""
+    kernel_url = f"https://www.kaggle.com/code/{kernel_ref}"
+    ch_flag = f" --chapter {chapter_number}" if chapter_number else ""
+    resume_command = f"manga-recap cloud resume --project {project_slug}{ch_flag} --json"
+    repush_command = f"manga-recap cloud resume --project {project_slug}{ch_flag} --repush --json"
+    return {
+        "kernel_url": kernel_url,
+        "kernel_ref": kernel_ref,
+        "account_name": account_name,
+        "queue_elapsed_sec": round(max(0.0, float(queue_elapsed_sec)), 2),
+        "resume_command": resume_command,
+        "repush_command": repush_command,
+        "instructions": [
+            f"1. Open {kernel_url} on Kaggle Web (account '{account_name}') and check the session status.",
+            "2. If stuck in Queue, cancel the queued version on Web (and optionally run a fresh version), or wait for it to start.",
+            f"3. Run '{resume_command}' to resume tracking and pull outputs, or '{repush_command}' after cancelling.",
+        ],
+    }
 
 
 def _utc_iso_now() -> str:

@@ -403,3 +403,32 @@ def save_telemetry_report(path: Path, report: Dict[str, Any]) -> None:
     """Atomically persists a sanitized telemetry report JSON file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_json(path, sanitize_telemetry_value(report))
+
+
+def record_queue_telemetry(
+    *,
+    account_name: str,
+    kernel_ref: str,
+    queued_since: Optional[str],
+    queue_elapsed_sec: float,
+    outcome: str,
+    telemetry_path: Optional[Path] = None,
+) -> None:
+    """Append a single JSONL record of Kaggle queue wait duration by account and UTC hour."""
+    try:
+        target = Path(telemetry_path or "data/.kaggle_queue_telemetry.jsonl")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        now = datetime.now(timezone.utc)
+        row = {
+            "timestamp": now.isoformat(),
+            "utc_hour": now.hour,
+            "account_name": account_name,
+            "kernel_ref": kernel_ref,
+            "queued_since": queued_since,
+            "queue_elapsed_sec": round(max(0.0, float(queue_elapsed_sec)), 2),
+            "outcome": outcome,
+        }
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass

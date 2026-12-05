@@ -40,7 +40,7 @@ from src.core.workflow import approve_chapter_preview, preview_chapter, produce_
 from src.providers.kaggle import KaggleExecutionError, KaggleSubmitAmbiguousError
 
 
-def _valid_answers(compute: str = "local") -> dict:
+def _valid_answers(compute: str = "kaggle") -> dict:
     return {
         "Q01": {"user_answer": {"chapters": "1-2", "source": "https://nettruyen.example/test"}, "answer_source": "user"},
         "Q02": {"user_answer": compute, "answer_source": "user"},
@@ -53,7 +53,7 @@ def _valid_answers(compute: str = "local") -> dict:
     }
 
 
-def _make_project(tmp_path: Path, slug: str = "p0-proj", compute: str = "local") -> Path:
+def _make_project(tmp_path: Path, slug: str = "p0-proj", compute: str = "kaggle") -> Path:
     proj_dir = init_project_layout(slug, "P0 Test")
     record_series_setup(slug, _valid_answers(compute=compute), reviewer="qa", project_dir=proj_dir)
     atomic_write_json(
@@ -210,7 +210,7 @@ def test_bug02_confirmed_terminal_failure_allows_retry(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("compute", ["local", "kaggle"])
+@pytest.mark.parametrize("compute", ["kaggle", "kaggle"])
 def test_bug04_preview_uses_confirmed_q02_backend(tmp_path, monkeypatch, compute):
     monkeypatch.setenv("DATA_PROJECTS_DIR", str(tmp_path / "projects"))
     monkeypatch.setenv("DATA_OUTPUT_DIR", str(tmp_path / "output"))
@@ -427,8 +427,8 @@ def test_bug10_youtube_rerun_allows_reupload_when_user_requests(tmp_path):
 
     monkeypatch.setenv("DATA_PROJECTS_DIR", str(tmp_path / "projects"))
     monkeypatch.setenv("DATA_OUTPUT_DIR", str(tmp_path / "output"))
-    proj_dir = _make_project(tmp_path, slug="bug10-yt", compute="local")
-    answers = _valid_answers(compute="local")
+    proj_dir = _make_project(tmp_path, slug="bug10-yt", compute="kaggle")
+    answers = _valid_answers(compute="kaggle")
     answers["Q08"]["user_answer"] = {"account": "cho_review", "privacy": "private"}
     record_series_setup("bug10-yt", answers, reviewer="qa", project_dir=proj_dir)
     ch1 = init_chapter_layout("bug10-yt", "1")

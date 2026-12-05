@@ -425,3 +425,26 @@ class KaggleClient:
             raise KaggleAuthError("Kaggle API is not authenticated", category="auth_failed", provider=PROVIDER_NAME)
         dest_dir.mkdir(parents=True, exist_ok=True)
         self.api.kernels_output(kernel_ref, str(dest_dir))
+
+    def list_active_kernels(self, *, max_check: int = 5) -> List[Dict[str, str]]:
+        """Lists remote kernels currently in QUEUED or RUNNING state for this account."""
+        if not self.is_authenticated or not self.api:
+            return []
+        try:
+            items = self.api.kernels_list(mine=True, page_size=max_check)
+        except Exception:
+            return []
+        if not isinstance(items, (list, tuple)):
+            return []
+        active: List[Dict[str, str]] = []
+        for item in items[:max_check]:
+            ref = item.get("ref") if isinstance(item, dict) else getattr(item, "ref", None)
+            if not isinstance(ref, str) or not ref.strip():
+                continue
+            try:
+                _, norm, _ = self.get_kernel_status(ref.strip())
+            except Exception:
+                continue
+            if norm in {"QUEUED", "RUNNING"}:
+                active.append({"kernel_ref": ref.strip(), "status": norm})
+        return active

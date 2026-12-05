@@ -35,7 +35,7 @@ from src.core.storage import atomic_write_json, read_json
 def test_named_setup_settings_equivalent_to_q_ids(tmp_path):
     named = {
         "source": {"user_answer": {"chapters": "1-3", "source": "https://example.com/series"}, "answer_source": "user"},
-        "compute": {"user_answer": "local", "answer_source": "user"},
+        "compute": {"user_answer": "marimo", "answer_source": "user"},
         "voice": {"user_answer": "Ngọc Huyền", "answer_source": "user"},
         "speed": {"user_answer": 1.1, "answer_source": "user"},
         "subtitles": {"user_answer": True, "answer_source": "user"},
@@ -47,7 +47,7 @@ def test_named_setup_settings_equivalent_to_q_ids(tmp_path):
     loaded = require_series_setup("named_series", project_dir=tmp_path)
     assert loaded == setup
     extracted = extract_named_settings(loaded)
-    assert extracted["compute"] == "local"
+    assert extracted["compute"] == "marimo"
     assert extracted["voice"] == "Ngọc Huyền"
     assert extracted["subtitles"] is True
     assert extracted["quality"] == "final"

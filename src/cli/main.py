@@ -212,6 +212,41 @@ def build_parser() -> JsonAwareArgumentParser:
     p_cld_rec.add_argument("-p", "--project", required=True, help="Project slug")
     p_cld_rec.add_argument("-c", "--chapter", default=None, help="Optional chapter number for chapter-scoped jobs")
 
+    p_cld_res = cloud_subs.add_parser("resume", help="Resume a queued/manual-action Kaggle cloud job on its original account", parents=[common_parent])
+    p_cld_res.add_argument("-p", "--project", required=True, help="Project slug")
+    p_cld_res.add_argument("-c", "--chapter", default=None, help="Optional chapter number for chapter-scoped jobs")
+    p_cld_res.add_argument("--repush", action="store_true", default=False, help="Repush on original account after cancelling queued session on Web")
+    p_cld_res.add_argument("--queue-timeout", type=float, default=None, help="Optional queue timeout override in seconds")
+
+    p_cld_colab = cloud_subs.add_parser("colab", help="Run chapter production on Google Colab Single-GPU via colab CLI", parents=[common_parent])
+    p_cld_colab.add_argument("-p", "--project", required=True, help="Project slug")
+    p_cld_colab.add_argument("-c", "--chapter", default="1", help="Chapter number (default: 1)")
+    p_cld_colab.add_argument("--gpu", default="T4", choices=["T4", "L4", "A100", "H100"], help="Colab GPU accelerator")
+    p_cld_colab.add_argument("--job-type", default="produce", choices=["produce", "tts", "render"], help="Job type")
+    p_cld_colab.add_argument("--render-workers", type=int, default=2, help="Parallel shot render workers")
+    p_cld_colab.add_argument("--keep", action="store_true", default=False, help="Keep Colab session alive after completion")
+    p_cld_colab.add_argument("--timeout", type=int, default=3600, help="Remote execution timeout in seconds")
+
+    p_cld_marimo = cloud_subs.add_parser("marimo", help="Run chapter/series production on a live Marimo runtime", parents=[common_parent])
+    p_cld_marimo.add_argument("-p", "--project", required=True, help="Project slug")
+    p_cld_marimo.add_argument("-c", "--chapter", default="1", help="Chapter number (default: 1)")
+    p_cld_marimo.add_argument("--chapters", default=None, help="Comma-separated or range of chapters (e.g. 1-5)")
+    p_cld_marimo.add_argument("--url", default=None, help="Marimo notebook URL (or set MARIMO_URL)")
+    p_cld_marimo.add_argument("--token", default=None, help="Marimo auth token (or set MARIMO_TOKEN)")
+    p_cld_marimo.add_argument("--job-type", default="produce", choices=["produce", "tts", "render"], help="Job type")
+    p_cld_marimo.add_argument("--render-workers", type=int, default=0, help="Parallel shot render workers (0=auto)")
+    p_cld_marimo.add_argument("--tts-batch-size", type=int, default=64, help="TTS batch size on GPU")
+    p_cld_marimo.add_argument("--transfer-workers", type=int, default=8, help="Parallel upload/download workers")
+    p_cld_marimo.add_argument("--encoder", default="auto", help="Video encoder (default: auto)")
+    p_cld_marimo.add_argument("--transfer-mode", default="auto", choices=["auto", "hf", "kernel"], help="Payload/result transfer channel")
+    p_cld_marimo.add_argument("--dest", default="local", choices=["local", "hf", "gdrive"], help="Output destination")
+    p_cld_marimo.add_argument("--hf-repo", default=None, help="Hugging Face dataset repo ID (for --dest hf)")
+    p_cld_marimo.add_argument("--hf-token", default=None, help="Hugging Face token (for --dest hf)")
+    p_cld_marimo.add_argument("--gdrive-folder-id", default=None, help="Google Drive folder ID (for --dest gdrive)")
+    p_cld_marimo.add_argument("--gdrive-token", default=None, help="Google Drive OAuth token (for --dest gdrive)")
+    p_cld_marimo.add_argument("--compile", action="store_true", default=False, help="Compile feature video after render")
+    p_cld_marimo.add_argument("--timeout", type=int, default=3600, help="Remote execution timeout in seconds")
+
     p_cld_series = cloud_subs.add_parser(
         "produce-series",
         help="Run Kaggle Dual-T4 single-session multi-chapter production",
@@ -286,7 +321,7 @@ def build_parser() -> JsonAwareArgumentParser:
     p_prod.add_argument("--compile", action="store_true", help="Auto-compile completed chapters into master recap video")
     p_prod.add_argument("--cleanup", action="store_true", help="Safely clean up temporary intermediate clips after verified final render")
     p_prod.add_argument("--encoder", choices=["auto", "libx264", "h264_nvenc", "h264_videotoolbox"], default=None, help="Video encoder")
-    p_prod.add_argument("--render-workers", type=int, default=2, help="Video render concurrent workers")
+    p_prod.add_argument("--render-workers", type=int, default=None, help="Video render concurrent workers")
     p_prod.add_argument("--tts-workers", type=int, default=2, help="TTS synthesis concurrent workers")
     p_prod.add_argument("--force", action="store_true", help="Force re-processing of completed chapters")
 

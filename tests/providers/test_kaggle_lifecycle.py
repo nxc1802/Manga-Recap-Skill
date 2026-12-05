@@ -61,7 +61,7 @@ def test_workload_budgets_scale_separately_and_cap_at_9h(unit_project):
     project, _ = unit_project
     single_budget = estimate_workload_budgets(project, ["1"], "produce", gpu=True)
     assert single_budget.queue_notice_sec == 30.0
-    assert single_budget.queue_timeout_sec == 300.0
+    assert single_budget.queue_timeout_sec == 900.0
     assert single_budget.execution_budget_sec == 1800
     assert single_budget.client_poll_timeout_sec == 2100
     assert single_budget.dataset_transfer_timeout_sec == 600.0
@@ -209,7 +209,7 @@ def test_queue_timeout_preserves_lock_without_auto_cancel_and_ambiguous_outcomes
         )
     api.kernels_cancel.assert_not_called()
     saved = read_json(state_file)
-    assert saved["status"] == LifecycleState.QUEUE_TIMEOUT
+    assert saved["status"] == LifecycleState.NEEDS_MANUAL_ACTION
     assert "cancel_attempted" not in saved
 
     # Verify push HTTP 429/403/422 roll back reservation, whereas empty {} / 500 persist SUBMIT_UNKNOWN lock (Fix #4).

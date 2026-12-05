@@ -24,7 +24,7 @@ from src.core.workflow import (
 from tests.core.test_series_setup import _make_valid_answers_dict
 
 
-def _create_test_project(tmp_path: Path, slug: str = "wf-series", compute: str = "local") -> Path:
+def _create_test_project(tmp_path: Path, slug: str = "wf-series", compute: str = "kaggle") -> Path:
     proj_dir = init_project_layout(slug, "Workflow Series")
     answers = _make_valid_answers_dict()
     answers["Q02"]["user_answer"] = compute
@@ -200,6 +200,17 @@ def test_preview_fails_without_script_and_stages_review_pack_with_mocked_media(t
     monkeypatch.setattr("src.core.workflow.synthesize_chapter_tts", _fake_synth)
     monkeypatch.setattr("src.core.workflow.render_chapter", _fake_render)
     monkeypatch.setattr("src.core.workflow.validate_narration_evidence", lambda *a, **k: [])
+    def _fake_dispatch(self, slug, ch, **kw):
+        res = _fake_render(slug, ch)
+        rp = chap_dir / "review_pack.json"
+        rp.write_text("{}", encoding="utf-8")
+        res["review_pack"] = {"generated_files": {"json": str(rp)}}
+        return res
+
+    monkeypatch.setattr(
+        "src.cloud.kaggle_service.KaggleCloudService.dispatch_chapter_job",
+        _fake_dispatch,
+    )
 
     out = preview_chapter("wf-series", "1")
     assert out["next_action"] == "review_approve_chapter_1"
@@ -212,7 +223,7 @@ def test_preview_fails_without_script_and_stages_review_pack_with_mocked_media(t
 def test_approve_and_produce_gate_and_compute_routing(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_PROJECTS_DIR", str(tmp_path / "projects"))
     monkeypatch.setenv("DATA_OUTPUT_DIR", str(tmp_path / "output"))
-    proj_dir = _create_test_project(tmp_path, compute="local")
+    proj_dir = _create_test_project(tmp_path, compute="kaggle")
     ch1_dir = proj_dir / "chapters" / "1"
     _write_minimal_script_and_manifest(ch1_dir, chapter_num="1")
     preview_mp4 = ch1_dir / "video" / "preview.mp4"
@@ -223,6 +234,7 @@ def test_approve_and_produce_gate_and_compute_routing(tmp_path, monkeypatch):
     preview_srt.write_text("1\n00:00:00,000 --> 00:00:03,000\nApproved\n", encoding="utf-8")
 
     # Blocked before human preview approval
+    monkeypatch.setattr("src.core.workflow.validate_narration_evidence", lambda *a, **k: [])
     with pytest.raises(DomainValidationError):
         produce_chapters("wf-series", chapters="1")
 
@@ -244,13 +256,12 @@ def test_approve_and_produce_gate_and_compute_routing(tmp_path, monkeypatch):
     )
     assert rc == 0
 
-    # Local routing invokes batch_chapters with kaggle=False
-    fake_batch = MagicMock(return_value={"project_slug": "wf-series", "completed_chapters": ["1"]})
-    monkeypatch.setattr("src.core.workflow.batch_chapters", fake_batch)
-    monkeypatch.setattr("src.core.workflow.validate_narration_evidence", lambda *a, **k: [])
-    res_local = produce_chapters("wf-series", chapters="1")
-    assert res_local["completed_chapters"] == ["1"]
-    assert fake_batch.call_args.kwargs["kaggle"] is False
+    # Cloud routing invokes KaggleCloudService.dispatch_series_chunks
+    fake_dispatch = MagicMock(return_value={"status": "success", "chapters": ["1"]})
+    monkeypatch.setattr("src.cloud.kaggle_service.KaggleCloudService.dispatch_series_chunks", fake_dispatch)
+    res_kaggle = produce_chapters("wf-series", chapters="1")
+    assert res_kaggle["compute"] == "kaggle"
+    fake_dispatch.assert_called_once()
 
     # Missing script fails fast before starting compute
     ch2_dir = proj_dir / "chapters" / "2"

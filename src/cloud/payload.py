@@ -185,7 +185,7 @@ def package_payload(
     return output, digest
 
 
-def export_results(project, manifest, manifest_hash, output, *, compile_feature=False):
+def export_results(project, manifest, manifest_hash, output, *, compile_feature=False, include_audio_clips=True):
     from src.cloud.chunking import build_chapter_receipt
     from src.core.storage import get_output_dir, load_recap_script, stage_chapter_export
     from src.render.chapter_renderer import resolve_audio
@@ -199,7 +199,7 @@ def export_results(project, manifest, manifest_hash, output, *, compile_feature=
         chapter = project / "chapters" / number
         paths = [chapter / "script.json"]
         unchanged_audio = manifest["job_type"] == "render" or (manifest["series"] and number == "1")
-        if not unchanged_audio:
+        if (include_audio_clips or manifest["job_type"] == "tts") and not unchanged_audio:
             paths.extend(resolve_audio(chapter, seg) for seg in load_recap_script(chapter).segments)
         quality = None
         if render:

@@ -57,6 +57,8 @@ class CloudJob(BaseModel):
     queue_elapsed_sec: Optional[float] = None
     total_elapsed_sec: Optional[float] = None
     queue_timeout_seconds: Optional[float] = None
+    kernel_url: Optional[str] = None
+    manual_action: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     result: Optional[Dict[str, Any]] = None
 
