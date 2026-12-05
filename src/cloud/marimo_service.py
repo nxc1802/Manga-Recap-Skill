@@ -25,6 +25,7 @@ from src.core.storage import atomic_write_json, read_json
 
 DEFAULT_MARIMO_EXEC_SCRIPT = ""
 DEFAULT_MARIMO_CONFIG_PATH = Path("data/.marimo_config.json")
+DEFAULT_HTTP_USER_AGENT = "curl/8.7.1"
 
 
 def _get_env_or_dotenv(key: str, default: str = "") -> str:
@@ -102,7 +103,7 @@ class MarimoCloudService:
         if not self.url:
             return None
         base = self.url.rstrip("/")
-        req = urllib.request.Request(f"{base}/api/sessions", method="GET")
+        req = urllib.request.Request(f"{base}/api/sessions", method="GET", headers={"User-Agent": DEFAULT_HTTP_USER_AGENT})
         if self.token:
             req.add_header("Authorization", f"Bearer {self.token}")
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -123,7 +124,7 @@ class MarimoCloudService:
         def _ping_loop() -> None:
             while not stop_event.wait(interval_sec):
                 try:
-                    req = urllib.request.Request(f"{base}/api/sessions", method="GET")
+                    req = urllib.request.Request(f"{base}/api/sessions", method="GET", headers={"User-Agent": DEFAULT_HTTP_USER_AGENT})
                     if self.token:
                         req.add_header("Authorization", f"Bearer {self.token}")
                     with urllib.request.urlopen(req, timeout=10) as resp:
@@ -157,6 +158,7 @@ class MarimoCloudService:
                 "Content-Type": "application/json",
                 "Accept": "text/event-stream",
                 "Marimo-Session-Id": str(self._session_id),
+                "User-Agent": DEFAULT_HTTP_USER_AGENT,
             }
             if self.token:
                 headers["Authorization"] = f"Bearer {self.token}"
