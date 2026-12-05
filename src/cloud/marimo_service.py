@@ -516,6 +516,7 @@ class MarimoCloudService:
                 f"on Marimo for chapters={chapters}..."
             )
             relay_via_hf = bool(transfer_mode in {"auto", "hf"} and resolved_hf_token and resolved_hf_repo)
+            remote_compile = bool(compile_feature) and dest != "local"
 
             runner_code = (
                 "import json, shutil, subprocess, sys, tarfile, time, traceback\n"
@@ -546,7 +547,7 @@ class MarimoCloudService:
                 "    from src.cloud.marimo_worker import run_marimo_pipeline\n"
                 f"    res = run_marimo_pipeline(root, {manifest_hash!r}, job_dir / 'results', "
                 f"encoder={encoder!r}, render_workers={int(render_workers or 0)}, tts_batch_size={int(tts_batch_size or 64)}, "
-                f"compile_feature={bool(compile_feature)}, dest={dest!r}, "
+                f"compile_feature={remote_compile!r}, dest={dest!r}, "
                 f"hf_token={resolved_hf_token!r}, hf_repo={resolved_hf_repo!r}, "
                 f"gdrive_token={resolved_gd_token!r}, gdrive_folder_id={resolved_gd_folder!r}, "
                 f"results_tar_path=job_dir / 'results.tar', relay_via_hf={relay_via_hf!r}, job_id={job_id!r}, "
@@ -607,6 +608,7 @@ class MarimoCloudService:
             download_mbps = 0.0
             download_mode_used = dest
             synced_files: List[str] = []
+            compiled_feature: Optional[Dict[str, Any]] = None
             if dest == "local":
                 t_dl = time.monotonic()
                 results_tar = tmp / "results.tar"
@@ -646,6 +648,25 @@ class MarimoCloudService:
                 download_sec = round(time.monotonic() - t_dl, 2)
                 download_mbps = round((dl_bytes / (1024 * 1024)) / max(download_sec, 0.01), 2)
 
+                if compile_feature:
+                    if "1" in chapters:
+                        ch1_dir = project / "chapters" / "1"
+                        prev_mp4 = ch1_dir / "video" / "preview.mp4"
+                        final_mp4 = ch1_dir / "video" / "final.mp4"
+                        if prev_mp4.is_file() and not final_mp4.is_file():
+                            final_mp4.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(prev_mp4, final_mp4)
+                        prev_srt = ch1_dir / "subtitles" / "preview.srt"
+                        final_srt = ch1_dir / "subtitles" / "final.srt"
+                        if prev_srt.is_file() and not final_srt.is_file():
+                            final_srt.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(prev_srt, final_srt)
+                    from src.core.workflow import compile_project_chapters
+
+                    compiled_feature = compile_project_chapters(
+                        project_slug, chapters=",".join(chapters), output=None
+                    )
+
         return {
             "provider": "marimo",
             "job_id": job_id,
@@ -654,6 +675,7 @@ class MarimoCloudService:
             "chapters": chapters,
             "manifest_hash": manifest_hash,
             "synced_files": synced_files,
+            "compiled_feature": compiled_feature,
             "worker_result": job_result,
             "timing": {
                 "upload_sec": upload_sec,

@@ -293,3 +293,58 @@ def test_marimo_http_502_retry_q11_storage_and_libx264_final(monkeypatch):
     assert calls["n"] == 2
 
 
+def test_marimo_local_compile_runs_locally_and_disables_remote_compile(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    proj_dir = tmp_path / "proj"
+    (proj_dir / "chapters" / "1").mkdir(parents=True)
+    monkeypatch.setattr("src.cloud.marimo_service.get_project_dir", lambda _: proj_dir)
+    monkeypatch.setattr(
+        "src.cloud.marimo_service.package_payload",
+        lambda project_dir, chapter_number, output, job_type, *, series=False, include_existing_audio=True: (
+            Path(output).write_bytes(b"abc") or Path(output),
+            "d" * 64,
+        ),
+    )
+
+    res_buf = io.BytesIO()
+    with tarfile.open(fileobj=res_buf, mode="w") as tf:
+        mp4 = b"fake-mp4"
+        ti = tarfile.TarInfo("chapters/1/video/preview.mp4")
+        ti.size = len(mp4)
+        tf.addfile(ti, io.BytesIO(mp4))
+    res_bytes = res_buf.getvalue()
+    res_sha = hashlib.sha256(res_bytes).hexdigest()
+
+    seen_runner = {"compile_false": False}
+
+    def _fake_run(code: str, *, timeout: int = 120) -> str:
+        if "compile_feature=False" in code:
+            seen_runner["compile_false"] = True
+        if "REMOTE_SHA=" in code:
+            return f"REMOTE_SHA={hashlib.sha256(b'abc').hexdigest()}\n"
+        if "JOB_PID=" in code:
+            return "JOB_PID=1\n"
+        if "done.json" in code:
+            return 'DONE:{"status":"success","chapters":["1"]}\n'
+        if "RES_LEN=" in code:
+            return f"RES_LEN={len(res_bytes)} RES_SHA={res_sha}\n"
+        if "B64_START" in code:
+            return "B64_START\n" + base64.b64encode(res_bytes).decode("ascii") + "\nB64_END\n"
+        return ""
+
+    compiled_calls = []
+    monkeypatch.setattr(
+        "src.core.workflow.compile_project_chapters",
+        lambda slug, chapters, output=None: compiled_calls.append((slug, chapters)) or {"export_video_path": "out.mp4"},
+    )
+
+    svc = MarimoCloudService(url="https://sb.molab.run/", token="tok")
+    monkeypatch.setattr(svc, "_run_marimo", _fake_run)
+    res = svc.dispatch_chapter_job("proj", "1", dest="local", compile_feature=True, transfer_mode="kernel")
+    assert seen_runner["compile_false"] is True
+    assert compiled_calls == [("proj", "1")]
+    assert res["compiled_feature"] == {"export_video_path": "out.mp4"}
+    assert (proj_dir / "chapters" / "1" / "video" / "final.mp4").read_bytes() == b"fake-mp4"
+
+
+
