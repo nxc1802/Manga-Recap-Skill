@@ -251,3 +251,45 @@ def test_marimo_pure_python_sse_and_keepalive(monkeypatch):
         time.sleep(0.12)
     assert ping_count >= 2
 
+
+def test_marimo_http_502_retry_q11_storage_and_libx264_final(monkeypatch):
+    import io as _io
+    import urllib.error
+    from src.production.hardware import get_encoder_codec_args
+
+    args = get_encoder_codec_args("libx264", quality_mode="final")
+    assert "veryfast" in args
+    assert "21" in args
+
+    assert _valid_answer("Q11", "hf") is True
+    assert _valid_answer("Q11", "Hugging Face Archive") is True
+    assert _valid_answer("Q11", "local") is True
+    assert _valid_answer("Q11", "gdrive") is True
+    assert _valid_answer("Q11", "s3") is False
+
+    class _OkResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def __iter__(self):
+            return iter([b"event: stdout\n", b'data: {"data": "ok"}\n', b"event: done\n", b'data: {"success": true}\n'])
+
+    calls = {"n": 0}
+
+    def _flaky_urlopen(req, timeout=15):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, _io.BytesIO(b"tunnel 502"))
+        return _OkResp()
+
+    monkeypatch.setattr("urllib.request.urlopen", _flaky_urlopen)
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+    svc = MarimoCloudService(url="https://sb.molab.run/", token="tok")
+    svc._session_id = "sess_1"
+    assert svc._run_marimo("print('ok')") == "ok"
+    assert calls["n"] == 2
+
+

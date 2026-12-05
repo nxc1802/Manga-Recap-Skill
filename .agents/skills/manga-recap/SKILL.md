@@ -15,7 +15,7 @@ description: Tạo kịch bản recap truyện tranh tiếng Việt, lồng ti�
 
 ---
 
-## Stage 1 · Thiết Lập Series (5 Nhóm Câu Hỏi — Bắt Buộc Dùng `ask_question`)
+## Stage 1 · Thiết Lập Series (6 Nhóm Câu Hỏi — Bắt Buộc Dùng `ask_question`)
 
 **BẮT BUỘC:** Phải gọi tool `ask_question` (KHÔNG hỏi bằng văn bản thuần) để lấy xác nhận của người dùng (`answer_source: "user"`), chỉ bỏ qua mục nào người dùng đã ghi rõ trong prompt. Mọi câu hỏi đều phải đặt lựa chọn `(Recommended)` ở **vị trí đầu tiên**:
 1. **Nguồn truyện & Dải chương (`Q01`):** Link truyện hoặc thư mục ảnh + dải chương (vd: `1-10`).
@@ -23,6 +23,8 @@ description: Tạo kịch bản recap truyện tranh tiếng Việt, lồng ti�
 3. **Phụ đề & Nhạc nền (`Q05`, `Q10`):** `options`: `["(Recommended) Có phụ đề + Không BGM", "Có phụ đề + Có BGM", "Không phụ đề + Không BGM"]`.
 4. **Chất lượng & Compute (`Q09`, `Q02`):** `options`: `["(Recommended) 1080p Final + Marimo GPU", "1080p Final + Kaggle Dual-T4", "1080p Final + Google Colab T4", "720p Preview + Marimo / Kaggle / Colab"]`.
 5. **Xuất bản & Logo (`Q08`):** `options`: `["(Recommended) Không upload + Gắn logo mặc định", "Upload YouTube (chọn kênh + chế độ)", "Không upload + Không logo"]`.
+6. **Lưu trữ & Trung chuyển (`Q11`):** `options`: `["(Recommended) Hugging Face Archive", "Local (tải trực tiếp)", "Google Drive (sắp hỗ trợ)"]`.
+   - Khi chọn **Hugging Face Archive** (mặc định), `HF_TOKEN` từ local (`.env`/env) được tự động đẩy lên Marimo để Marimo upload `results.tar` lên HF và local kéo về qua HF download (`kernel->hf`).
 
 - **Nếu `Q02` chọn `marimo`:** Ngay sau đợt câu hỏi đầu tiên, **luôn hỏi tiếp** người dùng để yêu cầu **Marimo URL + Auth Token mới** (chỉ bỏ qua nếu người dùng đã dán trực tiếp URL + Token trong chính cuộc hội thoại hiện tại; **tuyệt đối không tự dùng lại `data/.marimo_config.json` cũ**). Sau khi nhận, lưu bằng `MarimoCloudService.save_config(url, token)` và gọi `MarimoCloudService().probe()` xác nhận kết nối sống rồi mới sang Stage 2.
 

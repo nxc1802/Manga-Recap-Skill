@@ -191,8 +191,11 @@ def get_encoder_codec_args(
                 x264_preset = "veryfast"
             if x264_crf == "23":
                 x264_crf = "24"
-        elif qmode == "final" and x264_crf == "23":
-            x264_crf = "20"
+        elif qmode == "final":
+            if x264_preset == "medium":
+                x264_preset = "veryfast"
+            if x264_crf == "23":
+                x264_crf = "21"
         return [
             "-c:v",
             "libx264",

@@ -25,8 +25,18 @@ QUESTION_METADATA = {
     "Q10": {"title": "Nhạc nền", "name": "audio"},
 }
 ALL_QUESTION_IDS = list(QUESTION_METADATA)
-NAMED_TO_QID = {meta["name"]: qid for qid, meta in QUESTION_METADATA.items()}
-QID_TO_NAMED = {qid: meta["name"] for qid, meta in QUESTION_METADATA.items()}
+OPTIONAL_QUESTION_METADATA = {
+    "Q11": {"title": "Lưu trữ & Trung chuyển", "name": "storage"},
+}
+ALL_SUPPORTED_QUESTION_IDS = ALL_QUESTION_IDS + list(OPTIONAL_QUESTION_METADATA)
+NAMED_TO_QID = {
+    meta["name"]: qid
+    for qid, meta in {**QUESTION_METADATA, **OPTIONAL_QUESTION_METADATA}.items()
+}
+QID_TO_NAMED = {
+    qid: meta["name"]
+    for qid, meta in {**QUESTION_METADATA, **OPTIONAL_QUESTION_METADATA}.items()
+}
 
 
 def normalize_answers_payload(answers_data: Any) -> dict[str, Any]:
@@ -141,6 +151,11 @@ def _valid_answer(qid, value):
         return _text(value.get("account")) and value.get("privacy") in ("private", "unlisted", "public")
     if qid == "Q09":
         return _choice(value, {"preview", "720p", "preview 720p", "final", "1080p", "final 1080p"})
+    if qid == "Q11":
+        return _choice(
+            value,
+            {"hf", "hf_archive", "huggingface", "huggingface archive", "hugging face archive", "local", "gdrive", "google drive"},
+        )
     if _no_bgm(value):
         return True
     if not isinstance(value, dict):
@@ -169,8 +184,12 @@ def validate_complete_setup(data):
             errors.append(f"Missing question {qid} ({question['title']})")
         elif item.question_id != qid or not _valid_answer(qid, item.user_answer):
             errors.append(f"Invalid answer for {qid} ({question['title']})")
-    if set(setup.answers) - set(ALL_QUESTION_IDS):
-        errors.append("Setup accepts Q01–Q05 and Q08–Q10 only; migrate legacy Q06/Q07 first")
+    for qid, question in OPTIONAL_QUESTION_METADATA.items():
+        item = setup.answers.get(qid)
+        if item is not None and (item.question_id != qid or not _valid_answer(qid, item.user_answer)):
+            errors.append(f"Invalid answer for {qid} ({question['title']})")
+    if set(setup.answers) - set(ALL_SUPPORTED_QUESTION_IDS):
+        errors.append("Setup accepts Q01–Q05, Q08–Q10 (and optional Q11) only; migrate legacy Q06/Q07 first")
     return not errors, errors
 
 

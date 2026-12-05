@@ -144,7 +144,7 @@ class MarimoCloudService:
         self._ensure_configured()
         base = self.url.rstrip("/")
 
-        for attempt in range(2):
+        for attempt in range(3):
             if self._session_id is None:
                 try:
                     self._discover_session_id()
@@ -201,14 +201,22 @@ class MarimoCloudService:
                 raise
             except urllib.error.HTTPError as exc:
                 err_body = exc.read().decode("utf-8", errors="replace")[-1000:]
-                if attempt == 0 and exc.code in {400, 404} and "session" in err_body.lower():
+                if attempt < 2 and exc.code in {400, 404} and "session" in err_body.lower():
                     self._session_id = None
                     continue
+                if attempt < 2 and exc.code in {502, 503, 504}:
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
                 raise MarimoExecutionError(f"Marimo HTTP {exc.code}: {err_body}") from exc
+            except (urllib.error.URLError, ConnectionResetError) as exc:
+                if attempt < 2:
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
+                raise MarimoExecutionError(f"Marimo connection failed: {exc}") from exc
             except TimeoutError as exc:
                 raise MarimoExecutionError(f"Marimo execution timed out after {timeout}s") from exc
             except Exception as exc:
-                if attempt == 0 and "session" in str(exc).lower():
+                if attempt < 2 and "session" in str(exc).lower():
                     self._session_id = None
                     continue
                 raise MarimoExecutionError(f"Marimo execution failed: {exc}") from exc
@@ -305,7 +313,7 @@ class MarimoCloudService:
         hf_token: str,
         hf_repo: str,
     ) -> tuple[float, str]:
-        if transfer_mode in {"auto", "hf"} and hf_token and hf_repo:
+        if transfer_mode == "hf" and hf_token and hf_repo:
             t0 = time.monotonic()
             try:
                 try:
