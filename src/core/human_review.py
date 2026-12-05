@@ -53,6 +53,19 @@ def validate_preview_package(root):
     chapter = Path(root) / "chapters" / "1"
     assert_file_nonempty(chapter / "video" / "preview.mp4")
     assert_file_nonempty(chapter / "subtitles" / "preview.srt")
+    manifest_path = chapter / "manifest.json"
+    if manifest_path.is_file():
+        from src.core.panel_repack import summarize_panel_aspect_review
+        from src.core.schemas import PanelManifest
+
+        manifest = PanelManifest.model_validate(read_json(manifest_path))
+        aspect_review = summarize_panel_aspect_review(manifest.panels)
+        if aspect_review.get("needs_review"):
+            tall_ids = [p["panel_id"] for p in aspect_review.get("review_tall_panels", [])]
+            raise DomainValidationError(
+                f"Chapter 1 preview cannot be approved with {len(tall_ids)} unresolved tall panel(s): "
+                f"{tall_ids}. Resolve in panel_plan.json, re-run repack, and re-render preview."
+            )
 
 
 def review_fingerprint(project_dir, *, legacy=False):

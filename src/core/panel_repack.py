@@ -73,7 +73,8 @@ def summarize_panel_aspect_review(panels: Sequence[PanelItem]) -> Dict[str, Any]
                 "suggested_group": PanelStatus.CONTEXT_ONLY.value,
             })
         elif tier == AspectTier.REVIEW_TALL.value and panel.status == PanelStatus.ACTIVE:
-            if not meta.get("tall_resolution"):
+            has_focus_regions = isinstance(meta.get("focus_regions"), list) and len(meta.get("focus_regions")) > 0
+            if not meta.get("tall_resolution") and not meta.get("tall_motion_hint") and not has_focus_regions:
                 review_tall_panels.append({
                     "panel_id": panel.panel_id,
                     "h_over_w": info["h_over_w"],

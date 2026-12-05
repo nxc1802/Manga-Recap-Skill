@@ -319,6 +319,7 @@ def validate_project_or_chapter(
     errors: List[Dict[str, Any]] = []
     warnings: List[Dict[str, Any]] = []
     pacing_reports: Dict[str, Any] = {}
+    aspect_review_by_chapter: Dict[str, Any] = {}
     total_checks = 0
     passed_checks = 0
 
@@ -430,6 +431,21 @@ def validate_project_or_chapter(
                         found is not None,
                         f"panel:{panel.panel_id}",
                         f"Referenced panel image not found on disk: {panel.relative_path}",
+                    )
+                aspect_review = summarize_panel_aspect_review(manifest_obj.panels)
+                aspect_review_by_chapter[str(chap_num)] = aspect_review
+                has_authoring_state = (chap_dir / "script.json").exists() or (chap_dir / "panel_plan.json").exists()
+                for tall_item in aspect_review.get("review_tall_panels", []):
+                    check(
+                        False,
+                        f"chapter_{chap_num}:aspect_review:{tall_item['panel_id']}",
+                        (
+                            f"Unresolved tall panel '{tall_item['panel_id']}' "
+                            f"(H/W={tall_item['h_over_w']} >= {aspect_review['thresholds']['review_min']}): "
+                            "resolve in panel_plan.json via split_at, crop_edges_pct/display_crop, "
+                            "tall_resolution ('single_focus_clamp'/'scroll'/'static'), or focus_regions and re-run repack."
+                        ),
+                        is_warning=not has_authoring_state,
                     )
             except (ValidationError, StorageCorruptError) as e:
                 check(False, f"chapter_{chap_num}/manifest.json", f"Invalid manifest.json schema: {e}")
@@ -575,6 +591,7 @@ def validate_project_or_chapter(
         },
         "errors": errors,
         "warnings": warnings,
+        "aspect_review": aspect_review_by_chapter,
     }
     if pacing:
         result_payload["pacing_reports"] = pacing_reports
@@ -1468,8 +1485,8 @@ def preview_chapter(
         )
     validate_project_or_chapter(project_slug, chapter=str(chapter_num))
     named = extract_named_settings(setup)
-    use_kaggle = str(named.get("compute", "local")).strip().lower() == "kaggle"
-    if use_kaggle:
+    compute = str(named.get("compute", "kaggle")).strip().lower()
+    if compute == "kaggle":
         from src.cloud.kaggle_service import KaggleCloudService
 
         cloud_res = KaggleCloudService().dispatch_chapter_job(
@@ -1479,36 +1496,34 @@ def preview_chapter(
             render_workers=render_workers,
             wait=True,
         )
-        return {
-            "project_slug": project_slug,
-            "chapter_number": str(chapter_num),
-            "compute": "kaggle",
-            "cloud": cloud_res,
-            "review_pack": cloud_res.get("review_pack") if isinstance(cloud_res, dict) else None,
-            "next_action": "review_approve_chapter_1",
-        }
-    tts_res = synthesize_chapter_tts(
-        project_slug,
-        str(chapter_num),
-        force=force,
-        workers=tts_workers,
-        kaggle=False,
-    )
-    render_res = render_chapter_workflow(
-        project_slug,
-        str(chapter_num),
-        quality="preview",
-        encoder=encoder,
-        workers=render_workers,
-        kaggle=False,
-    )
+    elif compute == "colab":
+        from src.cloud.colab_service import ColabCloudService
+
+        cloud_res = ColabCloudService().dispatch_chapter_job(
+            project_slug,
+            str(chapter_num),
+            render_workers=render_workers,
+            encoder=encoder or "auto",
+        )
+    elif compute == "marimo":
+        from src.cloud.marimo_service import MarimoCloudService
+
+        cloud_res = MarimoCloudService().dispatch_chapter_job(
+            project_slug,
+            str(chapter_num),
+            render_workers=render_workers,
+            encoder=encoder or "libx264",
+        )
+    else:
+        raise DomainValidationError(
+            f"Unsupported compute backend '{compute}'. Supported cloud backends: kaggle, colab, marimo."
+        )
     return {
         "project_slug": project_slug,
         "chapter_number": str(chapter_num),
-        "compute": "kaggle" if use_kaggle else "local",
-        "tts": tts_res,
-        "render": render_res,
-        "review_pack": render_res.get("review_pack"),
+        "compute": compute,
+        "cloud": cloud_res,
+        "review_pack": cloud_res.get("review_pack") if isinstance(cloud_res, dict) else None,
         "next_action": "review_approve_chapter_1",
     }
 
@@ -1777,12 +1792,26 @@ def produce_chapters(
                 f"Chapter {ch} is missing script.json; agent authoring is required before produce.",
                 data={"next_action": "author_script", "chapter": str(ch)},
             )
-        validate_narration_evidence(chap_dir, load_recap_script(chap_dir), load_manifest(chap_dir))
+        manifest = load_manifest(chap_dir)
+        aspect_review = summarize_panel_aspect_review(manifest.panels)
+        if aspect_review.get("needs_review"):
+            tall_ids = [p["panel_id"] for p in aspect_review.get("review_tall_panels", [])]
+            raise DomainValidationError(
+                f"Chapter {ch} has {len(tall_ids)} unresolved tall panel(s) "
+                f"(H/W >= {aspect_review['thresholds']['review_min']}): {tall_ids}. "
+                "Resolve in panel_plan.json and re-run repack before produce.",
+                data={
+                    "next_action": "resolve_tall_panels",
+                    "chapter": str(ch),
+                    "review_tall_panels": aspect_review["review_tall_panels"],
+                },
+            )
+        validate_narration_evidence(chap_dir, load_recap_script(chap_dir), manifest)
 
     named = extract_named_settings(setup)
-    use_kaggle = str(named.get("compute", "local")).strip().lower() == "kaggle"
+    compute = str(named.get("compute", "kaggle")).strip().lower()
 
-    if use_kaggle:
+    if compute == "kaggle":
         from src.cloud.kaggle_service import KaggleCloudService
         service = KaggleCloudService()
         if not service.is_authenticated:
@@ -1801,18 +1830,43 @@ def produce_chapters(
             "chapters": target_chapters,
             "result": cloud_res,
         }
+    if compute == "colab":
+        from src.cloud.colab_service import ColabCloudService
 
-    return batch_chapters(
-        project_slug,
-        chapters=",".join(target_chapters),
-        retry_chapter=retry_chapter,
-        compile_after=compile_after,
-        cleanup=cleanup,
-        force=force,
-        encoder=encoder,
-        render_workers=render_workers,
-        tts_workers=tts_workers,
-        kaggle=False,
+        cloud_res = ColabCloudService().dispatch_chapter_job(
+            project_slug=project_slug,
+            chapter_number=target_chapters[0],
+            render_workers=render_workers,
+            encoder=encoder or "auto",
+            series_chapters=target_chapters,
+            compile_feature=compile_after,
+        )
+        return {
+            "project_slug": project_slug,
+            "compute": "colab",
+            "chapters": target_chapters,
+            "result": cloud_res,
+        }
+    if compute == "marimo":
+        from src.cloud.marimo_service import MarimoCloudService
+
+        cloud_res = MarimoCloudService().dispatch_chapter_job(
+            project_slug=project_slug,
+            chapter_number=target_chapters[0],
+            render_workers=render_workers,
+            encoder=encoder or "libx264",
+            series_chapters=target_chapters,
+            compile_feature=compile_after,
+        )
+        return {
+            "project_slug": project_slug,
+            "compute": "marimo",
+            "chapters": target_chapters,
+            "result": cloud_res,
+        }
+
+    raise DomainValidationError(
+        f"Unsupported compute backend '{compute}'. Supported cloud backends: kaggle, colab, marimo."
     )
 
 

@@ -156,7 +156,7 @@ def detect_salient_focus_center(
 def _build_focus_micro_motion_boxes(
     bounds: Region,
     focus_center: tuple[float, float],
-    zoom_factor: float = 1.08,
+    zoom_factor: float = 1.05,
 ) -> tuple[Region, Region]:
     """Create (start_box, end_box) for subtle zoom-in toward focus_center inside bounds."""
     bw = bounds.x_max - bounds.x_min
@@ -348,7 +348,7 @@ def validate_narration_evidence(chapter_dir, script, manifest=None):
     for panel in manifest.panels:
         if panel.status == PanelStatus.NEEDS_REVIEW:
             raise ValueError(f"Panel needs review: {panel.panel_id}")
-        if panel.status == PanelStatus.SKIP:
+        if panel.status in {PanelStatus.SKIP, PanelStatus.CONTEXT_ONLY}:
             panel_path = (root / panel.relative_path).resolve()
             if not panel_path.is_relative_to(root / "panels"):
                 raise ValueError(f"Missing or unsafe panel evidence: {panel.panel_id}")
@@ -378,6 +378,15 @@ def validate_narration_evidence(chapter_dir, script, manifest=None):
                     raise ValueError(
                         f"Evidence panel '{p.panel_id}' in segment '{segment.seq_id}' is non-renderable ({reason}); "
                         "Agent must repair panel_plan.json or script.json."
+                    )
+                meta = p.evidence_metadata or {}
+                display_crop = meta.get("display_crop") if isinstance(meta.get("display_crop"), dict) else None
+                info = classify_panel_aspect(p.width, p.height, display_crop)
+                has_focus_regions = isinstance(meta.get("focus_regions"), list) and len(meta.get("focus_regions")) > 0
+                if info["tier"] == AspectTier.REVIEW_TALL.value and not meta.get("tall_resolution") and not meta.get("tall_motion_hint") and not has_focus_regions:
+                    raise ValueError(
+                        f"Unresolved tall panel '{p.panel_id}' (H/W={info['h_over_w']} >= {ASPECT_REVIEW_MIN}) in segment '{segment.seq_id}'; "
+                        "Agent must resolve via split_at, crop_edges_pct/display_crop, tall_resolution, or focus_regions in panel_plan.json and re-run repack."
                     )
                 active_in_seg.append(p)
         if not active_in_seg:
@@ -454,7 +463,8 @@ def iter_segment_shots(chap_dir, manifest, script, target_width, target_height, 
             avoid = [Region.model_validate(x) for x in metadata.get("avoid_regions", [])]
             crop_safe = metadata.get("crop_safe", True)
             decision_valid = metadata.get("decision_valid", True)
-            uncertain = metadata.get("text_detection_uncertain", True) or (not decision_valid) or bool(avoid and not focus)
+            text_uncertain = (metadata.get("text_detection_uncertain") is True) if (motion_enabled is True) else metadata.get("text_detection_uncertain", True)
+            uncertain = text_uncertain or (not decision_valid) or bool(avoid and not focus)
             tall_hint = metadata.get("tall_motion_hint")
             tall_resolution = metadata.get("tall_resolution")
             custom_scroll_rate = None
@@ -499,7 +509,7 @@ def iter_segment_shots(chap_dir, manifest, script, target_width, target_height, 
                         fc = detect_salient_focus_center(panel_file, safe_bounds)
                     else:
                         fc = ((safe_bounds.x_min + safe_bounds.x_max) / 2.0, (safe_bounds.y_min + safe_bounds.y_max) / 2.0)
-                    s_box, e_box = _build_focus_micro_motion_boxes(safe_bounds, fc, zoom_factor=1.08)
+                    s_box, e_box = _build_focus_micro_motion_boxes(safe_bounds, fc, zoom_factor=1.05)
                     shot_specs = [{
                         "source_box": safe_bounds,
                         "start_box": s_box,
@@ -719,7 +729,7 @@ def validate_visual_plan(plan, chapter_dir, manifest, script, target_width, targ
             # An authored plan cannot use uncertain text evidence to crop harder.
             if reference.source_box == Region() and reference.motion_type == ProductionMotion.STATIC:
                 panel = next(p for p in manifest.panels if p.panel_id == (shot.substitute_panel_id or shot.source_panel_id))
-                uncertain = panel.evidence_metadata.get("text_detection_uncertain", True)
+                uncertain = (panel.evidence_metadata.get("text_detection_uncertain") is True) if (motion_enabled is True) else panel.evidence_metadata.get("text_detection_uncertain", True)
                 crop_unsafe = (panel.evidence_metadata.get("crop_safe") is False) or (panel.evidence_metadata.get("decision_valid") is False)
                 if uncertain or crop_unsafe or shot.substitute_panel_id or (shot.avoid_regions and reference.source_box == Region()):
                     if shot.source_box != Region() or shot.motion_type != ProductionMotion.STATIC:
@@ -740,8 +750,27 @@ def validate_visual_plan(plan, chapter_dir, manifest, script, target_width, targ
     return plan
 
 
+def _compute_legacy_input_fingerprint(manifest, script, target_width, target_height, fps, motion_enabled) -> str:
+    inputs = dict(script=script.model_dump(mode="json"), manifest=manifest.model_dump(mode="json"),
+                  width=target_width, height=target_height, fps=fps, motion_enabled=motion_enabled)
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
 def resolve_visual_plan(chapter_dir, manifest, script, **settings):
     path = Path(chapter_dir) / "visual_plan.json"
     if not path.exists():
         return generate_visual_plan(chapter_dir, manifest, script, **settings)
-    return validate_visual_plan(VisualPlan.load(path), chapter_dir, manifest, script, **settings)
+    loaded = VisualPlan.load(path)
+    legacy_fp = _compute_legacy_input_fingerprint(
+        manifest,
+        script,
+        settings.get("target_width", 1920),
+        settings.get("target_height", 1080),
+        settings.get("fps", 30),
+        settings.get("motion_enabled", None),
+    )
+    if loaded.input_fingerprint == legacy_fp:
+        upgraded = generate_visual_plan(chapter_dir, manifest, script, **settings)
+        upgraded.save(path)
+        return upgraded
+    return validate_visual_plan(loaded, chapter_dir, manifest, script, **settings)

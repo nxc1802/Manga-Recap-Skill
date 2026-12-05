@@ -41,12 +41,23 @@ def build_review_pack_data(
 
     manifest_panels: List[Dict[str, Any]] = []
     raw_contact_sheets: List[Any] = []
+    aspect_review: Dict[str, Any] = {
+        "tier_counts": {},
+        "context_only_candidates": [],
+        "review_tall_panels": [],
+        "needs_review": False,
+    }
     m_json = chap_dir / "manifest.json"
     if m_json.exists():
         try:
             m_data = read_json(m_json)
             manifest_panels = m_data.get("panels", [])
             raw_contact_sheets = m_data.get("contact_sheets", [])
+            from src.core.panel_repack import summarize_panel_aspect_review
+            from src.core.schemas import PanelManifest
+
+            manifest_obj = PanelManifest.model_validate(m_data)
+            aspect_review = summarize_panel_aspect_review(manifest_obj.panels)
         except Exception:
             pass
 
@@ -190,7 +201,10 @@ def build_review_pack_data(
             "contact_sheets_count": len(contact_sheets),
             "audio_clips_count": audio_clips_count,
             "has_video": len(video_files) > 0,
+            "unresolved_tall_panels_count": len(aspect_review.get("review_tall_panels", [])),
+            "tall_panels_needs_review": bool(aspect_review.get("needs_review", False)),
         },
+        "aspect_review": aspect_review,
         "contact_sheets": contact_sheets,
         "segments": script_segments,
         "omitted_panels": omitted_panels,
@@ -229,6 +243,10 @@ def generate_markdown_review_pack(data: Dict[str, Any], chap_dir: Path) -> str:
     s["has_thumbnail"] = thumb_file is not None
     s["thumbnail_path"] = str(thumb_file.name) if thumb_file else None
     lines.append(f"| **Thumbnail (Gate G6)** | `{s['thumbnail_path'] or 'Missing'}` | 16:9 chapter thumbnail |")
+    lines.append(
+        f"| **Unresolved Tall Panels (H/W >= 3.0)** | `{s.get('unresolved_tall_panels_count', 0)}` | "
+        "Active panels requiring `split_at` / `single_focus_clamp` before approval/produce |"
+    )
     lines.append("")
 
     lines.append("## 2. Human Reviewer Inspection Checklist")
@@ -240,7 +258,19 @@ def generate_markdown_review_pack(data: Dict[str, Any], chap_dir: Path) -> str:
     lines.append("4. [ ] **Visual Framing & Anti-Chat-Box**: Character faces/actions are centered without cutoffs; camera does NOT zoom into empty speech bubbles.")
     lines.append("5. [ ] **A/V Sync & Subtitle Legibility**: Narration aligns with on-screen panels, and subtitles are easy to read.")
     lines.append("6. [ ] **Thumbnail & Logo (Gate G6)**: 16:9 `thumbnail.jpg` matches original character art and logo watermark is clearly visible.")
+    lines.append("7. [ ] **Tall Panel & Aspect Ratio Audit**: `unresolved_tall_panels_count == 0` (no ultra-tall `H/W >= 3.0` panels left unsplit or unclamped).")
     lines.append("")
+
+    tall_panels = (data.get("aspect_review") or {}).get("review_tall_panels") or []
+    if tall_panels:
+        lines.append("## 2b. ⚠️ Unresolved Tall Panels (`H/W >= 3.0` — Blocking Gate)")
+        lines.append("")
+        lines.append("| Panel ID | H/W | Suggested Actions |")
+        lines.append("|---|---|---|")
+        for tp in tall_panels:
+            actions = ", ".join(tp.get("suggested_actions", []))
+            lines.append(f"| `{tp.get('panel_id')}` | `{tp.get('h_over_w')}` | `{actions}` |")
+        lines.append("")
 
     lines.append("## 3. Visual Contact Sheets")
     lines.append("")
