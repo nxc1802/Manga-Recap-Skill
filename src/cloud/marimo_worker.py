@@ -130,7 +130,19 @@ def _prepare_chapter_render_context(
     }
 
 
+def _enable_hf_online() -> None:
+    os.environ.pop("HF_HUB_OFFLINE", None)
+    os.environ.pop("TRANSFORMERS_OFFLINE", None)
+    try:
+        import huggingface_hub.constants as hf_consts
+
+        hf_consts.HF_HUB_OFFLINE = False
+    except Exception:
+        pass
+
+
 def _upload_to_hf(output_dir: Path, slug: str, manifest_hash: str, hf_token: str, hf_repo: str) -> Dict[str, Any]:
+    _enable_hf_online()
     from huggingface_hub import HfApi
 
     api = HfApi(token=hf_token)
@@ -426,6 +438,7 @@ def run_marimo_pipeline(
 
         if relay_via_hf and hf_token and hf_repo:
             try:
+                _enable_hf_online()
                 try:
                     import hf_transfer  # noqa: F401
                     os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")

@@ -85,7 +85,7 @@ def test_marimo_dispatch_parallel_transfer_and_dest_hf(tmp_path: Path, monkeypat
             return 'DONE:{"status":"success","chapters":["1"],"hf":{"hf_repo":"u/repo"},"timing_breakdown":{"tts_sec":1.2}}\n'
         if "RES_LEN=" in code:
             return f"RES_LEN={len(res_bytes)} RES_SHA={res_sha}\n"
-        if "B64:" in code:
+        if "B64_START" in code or "B64:" in code:
             return "B64:" + base64.b64encode(res_bytes).decode("ascii") + "\n"
         return ""
 

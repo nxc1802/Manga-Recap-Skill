@@ -394,10 +394,17 @@ class MarimoCloudService:
                 f"with Path({remote_tar_path!r}).open('rb') as f:\n"
                 f"    f.seek({offset})\n"
                 f"    b = f.read({chunk_size})\n"
-                "print('B64:' + base64.b64encode(b).decode('ascii'))\n",
+                "print('B64_START')\n"
+                "print(base64.b64encode(b).decode('ascii'))\n"
+                "print('B64_END')\n",
                 timeout=120,
             )
-            b64_line = [ln[4:] for ln in c_out.splitlines() if ln.startswith("B64:")][0]
+            lines = c_out.splitlines()
+            if "B64_START" in lines and "B64_END" in lines:
+                s_idx = lines.index("B64_START") + 1
+                e_idx = lines.index("B64_END", s_idx)
+                return base64.b64decode("".join(lines[s_idx:e_idx]))
+            b64_line = [ln[4:] for ln in lines if ln.startswith("B64:")][0]
             return base64.b64decode(b64_line)
 
         with ThreadPoolExecutor(max_workers=max(1, min(int(workers), dl_chunks))) as pool:
