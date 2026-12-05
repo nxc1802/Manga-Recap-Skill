@@ -40,6 +40,7 @@ def package_payload(
     job_type,
     *,
     series=False,
+    include_existing_audio=True,
 ):
     from src.core.human_review import require_preview_approval, require_voice_approval
     from src.core.series_setup import require_series_setup
@@ -148,7 +149,7 @@ def package_payload(
                     include = (
                         rel_posix in allowed_render_files
                         or (number == "1" and rel_posix in {"video/preview.mp4", "subtitles/preview.srt"})
-                        or (rel.parts[0] == "audio")
+                        or (include_existing_audio and rel.parts[0] == "audio")
                         or (rel.parts[0] == "panels" and path.resolve() in referenced_panels)
                     )
                 if include:

@@ -44,7 +44,7 @@ def test_marimo_dispatch_parallel_transfer_and_dest_hf(tmp_path: Path, monkeypat
     (proj_dir / "chapters" / "1").mkdir(parents=True)
     monkeypatch.setattr("src.cloud.marimo_service.get_project_dir", lambda _: proj_dir)
 
-    def _fake_package(project_dir, chapter_number, output, job_type, *, series=False):
+    def _fake_package(project_dir, chapter_number, output, job_type, *, series=False, include_existing_audio=True):
         out = Path(output)
         out.write_bytes(b"payload-bytes-123456")
         return out, "a" * 64
@@ -203,3 +203,51 @@ def test_cli_cloud_marimo_parser_defaults_and_options():
     assert args.transfer_mode == "hf"
     assert args.dest == "hf"
     assert args.hf_repo == "u/repo"
+
+
+def test_marimo_pure_python_sse_and_keepalive(monkeypatch):
+    class _FakeResp:
+        def __init__(self, lines):
+            self._lines = lines
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def __iter__(self):
+            return iter(self._lines)
+
+        def read(self, n=-1):
+            return b'{"sess_1": {"filename": "nb.py"}}'
+
+    ping_count = 0
+
+    def _fake_urlopen(req, timeout=15):
+        nonlocal ping_count
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if url.endswith("/api/sessions"):
+            ping_count += 1
+            return _FakeResp([])
+        return _FakeResp(
+            [
+                b"event: stdout\n",
+                b'data: {"data": "hello "}\n',
+                b"event: done\n",
+                b'data: {"success": true, "output": {"data": "world"}}\n',
+            ]
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
+    svc = MarimoCloudService(url="https://sb.molab.run/", token="tok")
+    out = svc._run_marimo("print('hello ')")
+    assert out == "hello world"
+    assert svc._session_id == "sess_1"
+
+    with svc._keepalive_context(interval_sec=0.05):
+        import time
+
+        time.sleep(0.12)
+    assert ping_count >= 2
+

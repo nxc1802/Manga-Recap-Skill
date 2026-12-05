@@ -192,6 +192,7 @@ def run_marimo_pipeline(
     results_tar_path: Optional[Path] = None,
     relay_via_hf: bool = False,
     job_id: str = "",
+    force_tts: bool = False,
 ) -> Dict[str, Any]:
     """Global batch GPU TTS + global shot render queue pipeline for Marimo."""
     t_start = time.monotonic()
@@ -212,6 +213,21 @@ def run_marimo_pipeline(
     single_preview = not manifest.get("series")
     if not single_preview or any(c != "1" for c in chapters):
         require_preview_approval(project)
+
+    active_chapters = list(chapters)
+    if manifest.get("series") and "1" in active_chapters:
+        ch1_dir = project / "chapters" / "1"
+        prev_mp4 = ch1_dir / "video" / "preview.mp4"
+        final_mp4 = ch1_dir / "video" / "final.mp4"
+        if prev_mp4.is_file() and not final_mp4.is_file():
+            final_mp4.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(prev_mp4, final_mp4)
+        prev_srt = ch1_dir / "subtitles" / "preview.srt"
+        final_srt = ch1_dir / "subtitles" / "final.srt"
+        if prev_srt.is_file() and not final_srt.is_file():
+            final_srt.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(prev_srt, final_srt)
+        active_chapters = [c for c in active_chapters if c != "1"]
 
     config = read_json(project / "project.json")
     settings = config["render_settings"]
@@ -250,7 +266,7 @@ def run_marimo_pipeline(
             t_tts = time.monotonic()
             all_tasks: List[Dict[str, Any]] = []
             chapter_scripts: Dict[str, Any] = {}
-            for ch in chapters:
+            for ch in active_chapters:
                 chap_dir = project / "chapters" / str(ch)
                 script = load_recap_script(chap_dir)
                 chapter_scripts[str(ch)] = (chap_dir, script)
@@ -258,7 +274,7 @@ def run_marimo_pipeline(
                 clips_dir.mkdir(parents=True, exist_ok=True)
                 for seg in script.segments:
                     wav_path = clips_dir / f"{seg.seq_id}.wav"
-                    if not wav_path.is_file() or wav_path.stat().st_size == 0:
+                    if force_tts or not wav_path.is_file() or wav_path.stat().st_size == 0:
                         all_tasks.append(
                             {
                                 "seq_id": seg.seq_id,
@@ -302,12 +318,12 @@ def run_marimo_pipeline(
     render_results: List[Dict[str, Any]] = []
     t_render_total = 0.0
     total_shots = 0
-    if do_render:
+    if do_render and active_chapters:
         t_ren = time.monotonic()
         ffmpeg_threads = 2 if effective_render_workers >= 4 else None
         with tempfile.TemporaryDirectory(prefix="mr_render_") as shared_tmp:
             shared_work_root = Path(shared_tmp).resolve()
-            prep_workers = max(1, min(len(chapters), 4))
+            prep_workers = max(1, min(len(active_chapters), 4))
             with ThreadPoolExecutor(max_workers=prep_workers) as prep_pool:
                 contexts = list(
                     prep_pool.map(
@@ -322,7 +338,7 @@ def run_marimo_pipeline(
                             audio_settings=audio_settings,
                             shared_work_root=shared_work_root,
                         ),
-                        chapters,
+                        active_chapters,
                     )
                 )
 

@@ -3,17 +3,19 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 import shutil
-import subprocess
 import tarfile
 import tempfile
+import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from src.cloud.bootstrap import safe_extract_tar
 from src.cloud.payload import package_payload
@@ -21,8 +23,27 @@ from src.core.logger import logger
 from src.core.project import get_project_dir
 from src.core.storage import atomic_write_json, read_json
 
-DEFAULT_MARIMO_EXEC_SCRIPT = "/Users/nxc/.agents/skills/marimo-pair/scripts/execute-code.sh"
+DEFAULT_MARIMO_EXEC_SCRIPT = ""
 DEFAULT_MARIMO_CONFIG_PATH = Path("data/.marimo_config.json")
+
+
+def _get_env_or_dotenv(key: str, default: str = "") -> str:
+    val = os.environ.get(key)
+    if val is not None and val.strip():
+        return val.strip()
+    env_path = Path(".env")
+    if env_path.is_file():
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == key:
+                    return v.strip().strip('"').strip("'")
+        except Exception:
+            pass
+    return default
 
 
 class MarimoExecutionError(RuntimeError):
@@ -84,49 +105,111 @@ class MarimoCloudService:
         req = urllib.request.Request(f"{base}/api/sessions", method="GET")
         if self.token:
             req.add_header("Authorization", f"Bearer {self.token}")
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict) or not data:
+            raise MarimoExecutionError("No active sessions on the Marimo server. Make sure a notebook is open.")
+        if len(data) > 1:
+            raise MarimoExecutionError(f"Multiple active sessions on Marimo server ({len(data)}); cannot auto-select.")
+        sid = str(next(iter(data.keys())))
+        self._session_id = sid
+        return sid
+
+    @contextmanager
+    def _keepalive_context(self, interval_sec: float = 20.0) -> Iterator[None]:
+        stop_event = threading.Event()
+        base = self.url.rstrip("/")
+
+        def _ping_loop() -> None:
+            while not stop_event.wait(interval_sec):
+                try:
+                    req = urllib.request.Request(f"{base}/api/sessions", method="GET")
+                    if self.token:
+                        req.add_header("Authorization", f"Bearer {self.token}")
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        resp.read(64)
+                except Exception:
+                    pass
+
+        t = threading.Thread(target=_ping_loop, name="marimo-keepalive", daemon=True)
+        t.start()
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, dict) and len(data) == 1:
-                sid = next(iter(data.keys()))
-                self._session_id = str(sid)
-                return self._session_id
-        except Exception:
-            return None
-        return None
+            yield
+        finally:
+            stop_event.set()
+            t.join(timeout=1.0)
 
     def _run_marimo(self, code: str, *, timeout: int = 120) -> str:
         self._ensure_configured()
-        if self._session_id is None:
-            self._discover_session_id()
+        base = self.url.rstrip("/")
 
         for attempt in range(2):
-            cmd = ["bash", self.exec_script, "--url", self.url]
+            if self._session_id is None:
+                try:
+                    self._discover_session_id()
+                except MarimoExecutionError:
+                    raise
+                except Exception as exc:
+                    raise MarimoExecutionError(f"Failed to connect to marimo server at {base}: {exc}") from exc
+
+            body = json.dumps({"code": code}).encode("utf-8")
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+                "Marimo-Session-Id": str(self._session_id),
+            }
             if self.token:
-                cmd.extend(["--token", self.token])
-            if self._session_id:
-                cmd.extend(["--session", self._session_id])
+                headers["Authorization"] = f"Bearer {self.token}"
+            req = urllib.request.Request(f"{base}/api/kernel/execute", data=body, headers=headers, method="POST")
+
             try:
-                proc = subprocess.run(
-                    cmd,
-                    input=code,
-                    text=True,
-                    capture_output=True,
-                    timeout=timeout,
-                )
-            except FileNotFoundError as exc:
-                raise MarimoExecutionError(f"Marimo execute script not found: {self.exec_script}") from exc
-            except subprocess.TimeoutExpired as exc:
+                stdout_parts: List[str] = []
+                stderr_parts: List[str] = []
+                current_event = ""
+                done_received = False
+
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    for raw_line in resp:
+                        line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                        if line.startswith("event:"):
+                            current_event = line.split(":", 1)[1].strip()
+                        elif line.startswith("data:"):
+                            payload_str = line.split(":", 1)[1].strip()
+                            if not payload_str:
+                                continue
+                            try:
+                                payload = json.loads(payload_str)
+                            except Exception:
+                                continue
+                            if current_event == "stdout":
+                                stdout_parts.append(str(payload.get("data", "")))
+                            elif current_event == "stderr":
+                                stderr_parts.append(str(payload.get("data", "")))
+                            elif current_event == "done":
+                                if payload.get("success") is False:
+                                    err_msg = (payload.get("error") or {}).get("msg") or "Unknown Marimo execution error"
+                                    raise MarimoExecutionError(str(err_msg))
+                                out_data = (payload.get("output") or {}).get("data")
+                                if out_data:
+                                    stdout_parts.append(str(out_data))
+                                done_received = True
+                                break
+                return "".join(stdout_parts)
+            except MarimoExecutionError:
+                raise
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")[-1000:]
+                if attempt == 0 and exc.code in {400, 404} and "session" in err_body.lower():
+                    self._session_id = None
+                    continue
+                raise MarimoExecutionError(f"Marimo HTTP {exc.code}: {err_body}") from exc
+            except TimeoutError as exc:
                 raise MarimoExecutionError(f"Marimo execution timed out after {timeout}s") from exc
-
-            if proc.returncode == 0:
-                return proc.stdout
-
-            err_tail = (proc.stderr or proc.stdout or "").strip()[-1500:]
-            if attempt == 0 and self._session_id and "session" in err_tail.lower():
-                self._session_id = None
-                continue
-            raise MarimoExecutionError(f"Marimo exec failed ({proc.returncode}):\n{err_tail}")
+            except Exception as exc:
+                if attempt == 0 and "session" in str(exc).lower():
+                    self._session_id = None
+                    continue
+                raise MarimoExecutionError(f"Marimo execution failed: {exc}") from exc
         return ""
 
     def probe(self) -> Dict[str, Any]:
@@ -369,6 +452,7 @@ class MarimoCloudService:
         hf_repo: Optional[str] = None,
         gdrive_token: Optional[str] = None,
         gdrive_folder_id: Optional[str] = None,
+        force_tts: bool = False,
     ) -> Dict[str, Any]:
         """Packages payload, uploads (HF relay or parallel kernel), runs global-batch GPU+CPU worker, and exports results."""
         self._ensure_configured()
@@ -377,7 +461,7 @@ class MarimoCloudService:
         chapters = [str(c) for c in series_chapters] if series else [str(chapter_number)]
         t_start = time.monotonic()
 
-        with tempfile.TemporaryDirectory(prefix="manga-marimo-") as tmp_dir:
+        with self._keepalive_context(), tempfile.TemporaryDirectory(prefix="manga-marimo-") as tmp_dir:
             tmp = Path(tmp_dir)
             payload_tar = tmp / "payload.tar.gz"
             _, manifest_hash = package_payload(
@@ -386,13 +470,14 @@ class MarimoCloudService:
                 payload_tar,
                 job_type,
                 series=series,
+                include_existing_audio=not force_tts,
             )
             payload_bytes = payload_tar.stat().st_size
             job_id = f"{manifest_hash[:10]}_{int(time.time())}_{os.getpid()}"
             job_dir = f"/tmp/mr_jobs/{job_id}"
 
-            resolved_hf_token = (hf_token or os.environ.get("HF_TOKEN") or "").strip()
-            resolved_hf_repo = (hf_repo or os.environ.get("HF_REPO_ID") or "Cuong2004/manga-recap-archive").strip()
+            resolved_hf_token = (hf_token or _get_env_or_dotenv("HF_TOKEN") or "").strip()
+            resolved_hf_repo = (hf_repo or _get_env_or_dotenv("HF_REPO_ID", "Cuong2004/manga-recap-archive")).strip()
             resolved_gd_token = (gdrive_token or os.environ.get("GDRIVE_ACCESS_TOKEN") or "").strip()
             resolved_gd_folder = (gdrive_folder_id or os.environ.get("GDRIVE_FOLDER_ID") or "").strip()
 
@@ -447,7 +532,8 @@ class MarimoCloudService:
                 f"compile_feature={bool(compile_feature)}, dest={dest!r}, "
                 f"hf_token={resolved_hf_token!r}, hf_repo={resolved_hf_repo!r}, "
                 f"gdrive_token={resolved_gd_token!r}, gdrive_folder_id={resolved_gd_folder!r}, "
-                f"results_tar_path=job_dir / 'results.tar', relay_via_hf={relay_via_hf!r}, job_id={job_id!r})\n"
+                f"results_tar_path=job_dir / 'results.tar', relay_via_hf={relay_via_hf!r}, job_id={job_id!r}, "
+                f"force_tts={bool(force_tts)!r})\n"
                 "    if isinstance(res, dict) and isinstance(res.get('timing_breakdown'), dict):\n"
                 "        res['timing_breakdown']['pip_sec'] = pip_sec\n"
                 "    (job_dir / 'done.json').write_text(json.dumps(res))\n"
